@@ -1,0 +1,13 @@
+tools/
+sim/artifacts/
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.mp4
+*.bag
+*.db3
+*.log
+eeprom.bin
+logs/
+terrain/

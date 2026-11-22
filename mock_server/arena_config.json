@@ -1,0 +1,113 @@
+{
+  "arena_name": "TEKNOFEST_SAVASAN_IHA_SIIRT_SIM",
+  "origin": {
+    "lat": 37.9776,
+    "lon": 41.8417,
+    "alt": 610.0
+  },
+  "geofence": {
+    "min_alt_m": 30.0,
+    "max_alt_m": 250.0,
+    "polygon": [
+      {"lat": 37.983000, "lon": 41.834849},
+      {"lat": 37.983000, "lon": 41.848551},
+      {"lat": 37.972200, "lon": 41.848551},
+      {"lat": 37.972200, "lon": 41.834849}
+    ]
+  },
+  "qr_target": {
+    "local_enu_xyz": [180.0, 120.0, 0.0],
+    "qrEnlem": 37.978680,
+    "qrBoylam": 41.843755,
+    "secret_text": "TEKNOFEST2026_SIHA_KAMIKAZE_01",
+    "size_m": 2.0,
+    "wall_height_m": 3.0,
+    "wall_angle_deg": 45.0,
+    "min_dive_start_alt_agl_m": 100.0
+  },
+  "hss_zones": [
+    {
+      "id": 1,
+      "local_enu_xy": [-160.0, 140.0],
+      "hssEnlem": 37.978860,
+      "hssBoylam": 41.839873,
+      "hssYaricap": 60.0,
+      "active": true
+    },
+    {
+      "id": 2,
+      "local_enu_xy": [220.0, -160.0],
+      "hssEnlem": 37.976160,
+      "hssBoylam": 41.844212,
+      "hssYaricap": 75.0,
+      "active": true
+    }
+  ],
+  "teams": [
+    {
+      "takim_numarasi": 1,
+      "name": "Ownship_Savasan_IHA",
+      "kadi": "takim1",
+      "sifre": "sifre1",
+      "role": "ownship",
+      "sitl_instance": 0,
+      "spawn_enu_xyz": [0.0, 0.0, 0.22],
+      "home_lat": 37.977600,
+      "home_lon": 41.841700,
+      "home_alt": 610.0,
+      "home_heading": 0.0
+    },
+    {
+      "takim_numarasi": 2,
+      "name": "Rival_Red_1",
+      "kadi": "takim2",
+      "sifre": "sifre2",
+      "role": "rival",
+      "sitl_instance": 1,
+      "spawn_enu_xyz": [-6.0, 18.0, 0.22],
+      "home_lat": 37.977762,
+      "home_lon": 41.841631,
+      "home_alt": 610.0,
+      "home_heading": 0.0
+    },
+    {
+      "takim_numarasi": 3,
+      "name": "Rival_Amber_2",
+      "kadi": "takim3",
+      "sifre": "sifre3",
+      "role": "rival",
+      "sitl_instance": 2,
+      "spawn_enu_xyz": [6.0, 18.0, 0.22],
+      "home_lat": 37.977762,
+      "home_lon": 41.841769,
+      "home_alt": 610.0,
+      "home_heading": 0.0
+    },
+    {
+      "takim_numarasi": 4,
+      "name": "Rival_Magenta_3",
+      "kadi": "takim4",
+      "sifre": "sifre4",
+      "role": "rival",
+      "sitl_instance": 3,
+      "spawn_enu_xyz": [-12.0, 36.0, 0.22],
+      "home_lat": 37.977924,
+      "home_lon": 41.841563,
+      "home_alt": 610.0,
+      "home_heading": 0.0
+    },
+    {
+      "takim_numarasi": 5,
+      "name": "Rival_Orange_4",
+      "kadi": "takim5",
+      "sifre": "sifre5",
+      "role": "rival",
+      "sitl_instance": 4,
+      "spawn_enu_xyz": [12.0, 36.0, 0.22],
+      "home_lat": 37.977924,
+      "home_lon": 41.841837,
+      "home_alt": 610.0,
+      "home_heading": 0.0
+    }
+  ]
+}

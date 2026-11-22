@@ -1,0 +1,10 @@
+tools/
+sim/artifacts/
+.git/
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.exe
+*.mp4
+*.bag

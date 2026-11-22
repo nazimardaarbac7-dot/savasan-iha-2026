@@ -1,0 +1,83 @@
+FROM ros:jazzy-ros-base
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV GZ_VERSION=harmonic
+
+RUN echo 'Acquire::ForceIPv4 "true"; Acquire::Retries "5"; Acquire::http::Timeout "60";' > /etc/apt/apt.conf.d/99network-tuning \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    wget \
+    gnupg \
+    lsb-release \
+    ca-certificates \
+    build-essential \
+    cmake \
+    git \
+    pkg-config \
+    rapidjson-dev \
+    mesa-utils \
+    libgl1 \
+    libglx-mesa0 \
+    libegl1 \
+    libgles2 \
+    python3-pip \
+    python3-opencv \
+    python3-numpy \
+    python3-yaml \
+    python3-requests \
+    netcat-openbsd \
+    iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Official OSRF Gazebo Harmonic apt repository
+RUN curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" > /etc/apt/sources.list.d/gazebo-stable.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    gz-harmonic \
+    libgz-sim8-dev \
+    ros-jazzy-ros-gz-sim \
+    ros-jazzy-ros-gz-bridge \
+    ros-jazzy-ros-gz-image \
+    ros-jazzy-cv-bridge \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python stack for MAVLink, QR generation, AI inference (OpenVINO), and server bridge
+RUN pip3 install --no-cache-dir --default-timeout=180 --retries 10 --break-system-packages \
+    pymavlink \
+    "qrcode[pil]" \
+    pillow \
+    httpx \
+    && pip3 install --no-cache-dir --default-timeout=300 --retries 10 --break-system-packages openvino
+
+# GStreamer + OpenCV dev deps required by ardupilot_gazebo (and Phase 4 GStreamer pipeline)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libopencv-dev \
+    libgstreamer1.0-dev \
+    libgstreamer-plugins-base1.0-dev \
+    gstreamer1.0-plugins-bad \
+    gstreamer1.0-plugins-ugly \
+    gstreamer1.0-libav \
+    gstreamer1.0-gl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Build ArduPilot Gazebo Harmonic plugin (libArduPilotPlugin.so)
+RUN git clone --depth 1 https://github.com/ArduPilot/ardupilot_gazebo.git /opt/ardupilot_gazebo \
+    && mkdir -p /opt/ardupilot_gazebo/build \
+    && cd /opt/ardupilot_gazebo/build \
+    && cmake .. -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    && make -j"$(nproc)" \
+    && test -f /opt/ardupilot_gazebo/build/libArduPilotPlugin.so
+
+# Download official prebuilt ArduPlane SITL binary and default Zephyr parameters
+RUN mkdir -p /opt/ardupilot \
+    && curl -fsSL --retry 5 --connect-timeout 30 https://firmware.ardupilot.org/Plane/stable/SITL_x86_64_linux_gnu/arduplane -o /opt/ardupilot/arduplane \
+    && chmod +x /opt/ardupilot/arduplane \
+    && curl -fsSL --retry 5 --connect-timeout 30 https://raw.githubusercontent.com/ArduPilot/ardupilot/master/Tools/autotest/default_params/gazebo-zephyr.parm -o /opt/ardupilot/gazebo-zephyr.parm \
+    && /opt/ardupilot/arduplane --help >/dev/null
+
+ENV GZ_SIM_SYSTEM_PLUGIN_PATH=/opt/ardupilot_gazebo/build
+ENV GZ_SIM_RESOURCE_PATH=/workspace/sim/models:/workspace/sim/worlds:/opt/ardupilot_gazebo/models:/opt/ardupilot_gazebo/worlds
+ENV PATH="/opt/ardupilot:${PATH}"
+
+WORKDIR /workspace
+CMD ["bash", "-lc", "sed -i 's/\\r$//' /workspace/docker/entrypoint.sh && bash /workspace/docker/entrypoint.sh"]

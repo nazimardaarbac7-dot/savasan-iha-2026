@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TEKNOFEST 2026 Savaşan İHA — Kontrol Merkezi & YKİ</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Status Header -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-emblem">SİHA</div>
+        <div>
+          <h1 class="brand-title">TEKNOFEST 2026 SAVAŞAN İHA // YKİ</h1>
+          <div class="brand-sub" id="arena-name-label">ARENA: YÜKLENİYOR...</div>
+        </div>
+      </div>
+
+      <div class="status-pills">
+        <div class="pill" id="gpu-pill" title="Algılanan GPU / AI Donanımı">
+          <span class="dot dot-ok" id="gpu-dot"></span>
+          <span id="gpu-label">DONANIM: ...</span>
+        </div>
+        <div class="pill" id="ws-status-pill">
+          <span class="dot dot-warn" id="ws-dot"></span>
+          <span id="ws-label">BAĞLANIYOR</span>
+        </div>
+        <div class="pill" id="server-link-pill">
+          <span class="dot dot-warn" id="srv-dot"></span>
+          <span id="srv-label">HAKEM</span>
+        </div>
+        <div class="pill pill-bt">
+          <span class="pill-k">BT DALI</span>
+          <span class="pill-v" id="bt-branch-label">Standby</span>
+        </div>
+        <div class="pill">
+          <span class="pill-k">MOD</span>
+          <span class="pill-v" id="mode-auto-label">---</span>
+        </div>
+        <div class="pill pill-clock">
+          <span class="pill-k">SAAT</span>
+          <span class="pill-v mono" id="server-clock">-- --:--:--.---</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button class="btn btn-danger btn-rtl" onclick="sendMissionCommand('RTL')">
+          ACİL RTL
+        </button>
+      </div>
+    </header>
+
+    <!-- One-Click Control Center Bar -->
+    <section class="control-center-bar">
+      <div class="cc-group">
+        <span class="pill cc-sim-pill" id="sim-status-pill">
+          <span class="dot dot-err" id="sim-dot"></span>
+          <span id="sim-label">SİM: KAPALI</span>
+        </span>
+        <label class="cc-select-wrap">
+          <span>Rakip:</span>
+          <select id="rival-count-select" class="cc-select">
+            <option value="2">2 Rakip (3 İHA)</option>
+            <option value="4">4 Rakip (5 İHA)</option>
+          </select>
+        </label>
+        <button class="btn btn-cc-blue" onclick="startSimulation(false)" title="Ekranda 3B Gazebo penceresini açarak başlatır">
+          ▶ 3B Gazebo (GUI)
+        </button>
+        <button class="btn btn-secondary" onclick="startSimulation(true)" title="Gazebo penceresi açmadan hızlı başlatır">
+          ⚡ Hızlı (Headless)
+        </button>
+        <button class="btn btn-cc-stop" onclick="stopSimulation()">
+          ⏹ Sim Kapat
+        </button>
+      </div>
+
+      <div class="cc-divider"></div>
+
+      <div class="cc-group">
+        <span class="pill cc-sim-pill" id="mission-proc-pill">
+          <span class="dot dot-warn" id="mission-dot"></span>
+          <span id="mission-proc-label">GÖREV: BEKLEMEDE</span>
+        </span>
+        <button class="btn btn-emerald" onclick="startAutonomousMission('competition')" title="Kalkar ve siz KAMİKAZE basana kadar sürekli kilit avlar">
+          🎯 Yarışma Başlat
+        </button>
+        <button class="btn btn-primary" onclick="startAutonomousMission('demo')" title="Kalkış → Kilit → QR → İniş tek seferde tam otomatik">
+          🎬 Otomatik Demo
+        </button>
+        <button class="btn btn-danger" onclick="stopAutonomousMission()">
+          ⛔ Görevi Durdur
+        </button>
+      </div>
+
+      <div class="cc-group cc-right">
+        <button class="btn-xs" id="btn-latest-mp4" onclick="openLatestVideo()" disabled>🎥 Son MP4</button>
+        <button class="btn-xs" onclick="toggleLogDrawer()">📜 Loglar</button>
+      </div>
+    </section>
+
+    <!-- Collapsible Live Console Log Drawer -->
+    <section id="log-drawer" class="log-drawer hidden">
+      <div class="log-drawer-head">
+        <span>CANLI SİMÜLASYON & GÖREV LOGLARI</span>
+        <button class="btn-xs" onclick="toggleLogDrawer()">Kapat ✕</button>
+      </div>
+      <pre id="mission-log-pre" class="log-pre mono">Log bekleniyor...</pre>
+    </section>
+
+    <!-- Main 2-Column Tactical Grid -->
+    <main class="main-grid">
+      <!-- LEFT: Mandatory TEKNOFEST Tactical Map -->
+      <section class="panel map-panel">
+        <div class="panel-header">
+          <div class="panel-title-wrap">
+            <span class="accent-bar"></span>
+            <h2>TAKTİK HAVA SAHASI HARİTASI</h2>
+            <span class="chip chip-cyan">GEOFENCE (30m–250m)</span>
+            <span class="chip chip-red">AKTİF HSS</span>
+            <span class="chip chip-amber">QR KAMİKAZE</span>
+          </div>
+          <div class="map-controls">
+            <button class="btn-xs" onclick="centerArena()">Merkezle</button>
+            <button class="btn-xs" id="btn-follow" onclick="toggleFollowOwnship()">Takip: KAPALI</button>
+            <button class="btn-xs" onclick="clearTrails()">İzleri Temizle</button>
+          </div>
+        </div>
+
+        <div class="map-container">
+          <div id="tactical-map"></div>
+          <div class="map-legend">
+            <div class="legend-item"><span class="sw sw-own"></span>Biz (T1)</div>
+            <div class="legend-item"><span class="sw sw-r2"></span>R2</div>
+            <div class="legend-item"><span class="sw sw-r3"></span>R3</div>
+            <div class="legend-item"><span class="sw sw-r4"></span>R4</div>
+            <div class="legend-item"><span class="sw sw-r5"></span>R5</div>
+            <div class="legend-item"><span class="sw sw-hss"></span>HSS</div>
+            <div class="legend-item"><span class="sw sw-qr"></span>QR</div>
+            <div class="legend-item"><span class="sw sw-fence"></span>Sınır</div>
+          </div>
+          <div class="map-telemetry-strip mono">
+            <span>KONUM: <strong id="map-coord">--</strong></span>
+            <span>MIN HSS: <strong id="map-hss-clear">-- m</strong></span>
+            <span>EN YAKIN RAKİP: <strong id="map-tgt-dist">-- m</strong></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: Nose Cam HUD + Telemetry + Scoreboard & Operator Commands -->
+      <aside class="right-column">
+        <section class="panel video-panel">
+          <div class="panel-header">
+            <div class="panel-title-wrap">
+              <span class="accent-bar accent-emerald"></span>
+              <h2>BURUN KAMERASI HUD (A_V / A_H)</h2>
+            </div>
+            <div class="video-badges">
+              <span class="chip" id="rec-chip">REC HAZIR</span>
+              <span class="chip chip-cyan" id="qr-chip">QR BEKLEME</span>
+            </div>
+          </div>
+          <div class="video-frame-wrap">
+            <img id="video-feed-img" src="/video_feed" alt="Live Nose Camera HUD" />
+          </div>
+          <div class="lock-bar-wrap">
+            <div class="lock-bar-labels">
+              <span>OTONOM KİLİTLENME SÜRESİ</span>
+              <span class="mono" id="lock-timer-text">0.00 / 4.15 s (HEDEF: --)</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="lock-progress-bar" style="width: 0%"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel telemetry-panel">
+          <div class="panel-header">
+            <div class="panel-title-wrap">
+              <span class="accent-bar"></span>
+              <h2>UÇUŞ TELEMETRİ & DURUM</h2>
+            </div>
+            <span class="chip" id="phase-chip">FAZ: IDLE</span>
+          </div>
+
+          <div class="telemetry-body">
+            <div class="adi-wrap" title="Yapay Ufuk (Pitch & Roll)">
+              <svg viewBox="0 0 140 140" class="adi-svg">
+                <defs>
+                  <clipPath id="adi-clip">
+                    <circle cx="70" cy="70" r="62" />
+                  </clipPath>
+                </defs>
+                <g clip-path="url(#adi-clip)">
+                  <g id="adi-horizon" transform="translate(70, 70) rotate(0) translate(0, 0)">
+                    <rect x="-140" y="-140" width="280" height="140" fill="#0e3a5f" />
+                    <rect x="-140" y="0" width="280" height="140" fill="#3a291a" />
+                    <line x1="-140" y1="0" x2="140" y2="0" stroke="#e2e8f0" stroke-width="2" />
+                    <line x1="-30" y1="-20" x2="30" y2="-20" stroke="#94a3b8" stroke-width="1" />
+                    <line x1="-18" y1="-40" x2="18" y2="-40" stroke="#94a3b8" stroke-width="1" />
+                    <line x1="-30" y1="20" x2="30" y2="20" stroke="#94a3b8" stroke-width="1" />
+                    <line x1="-18" y1="40" x2="18" y2="40" stroke="#94a3b8" stroke-width="1" />
+                  </g>
+                </g>
+                <circle cx="70" cy="70" r="62" fill="none" stroke="#334155" stroke-width="3" />
+                <path d="M 38 70 L 58 70 L 63 75 M 102 70 L 82 70 L 77 75" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" />
+                <circle cx="70" cy="70" r="2.5" fill="#fbbf24" />
+              </svg>
+              <div class="adi-att mono" id="att-angles">P: 0.0° R: 0.0°</div>
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <span class="kpi-label">İRTİFA (AGL)</span>
+                <span class="kpi-value mono" id="kpi-alt">-- m</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">HAVA HIZI</span>
+                <span class="kpi-value mono" id="kpi-spd">-- m/s</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">YÖNELME</span>
+                <span class="kpi-value mono" id="kpi-hdg">--°</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">BATARYA</span>
+                <span class="kpi-value mono" id="kpi-bat">--%</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">OTONOM</span>
+                <span class="kpi-value mono" id="kpi-auto">--%</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">MIN HSS</span>
+                <span class="kpi-value mono" id="kpi-hss">-- m</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel control-panel">
+          <div class="panel-header">
+            <div class="panel-title-wrap">
+              <span class="accent-bar accent-amber"></span>
+              <h2>YARIŞMA SKORU & ANLIK KOMUTLAR</h2>
+            </div>
+            <button class="btn-xs btn-xs-warn" onclick="resetMatch()">Skoru Sıfırla</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="score-table">
+              <thead>
+                <tr>
+                  <th>Takım</th>
+                  <th>Kilit</th>
+                  <th>Kamikaze</th>
+                  <th>HSS (s)</th>
+                  <th>Sınır</th>
+                  <th>Puan</th>
+                </tr>
+              </thead>
+              <tbody id="scoreboard-body">
+                <tr><td colspan="6" class="muted">Veri bekleniyor...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="cmd-grid">
+            <button class="btn btn-primary" onclick="sendMissionCommand('PURSUIT')">KİLİT AVINA DÖN</button>
+            <button class="btn btn-amber" onclick="sendMissionCommand('KAMIKAZE')">KAMİKAZE DALIŞ</button>
+            <button class="btn btn-secondary" onclick="sendMissionCommand('PATROL')">DEVRİYE</button>
+            <button class="btn btn-emerald" onclick="sendMissionCommand('LAND')">OTONOM İNİŞ</button>
+            <button class="btn btn-danger" onclick="sendMissionCommand('RTL')">EVE DÖN (RTL)</button>
+            <button class="btn btn-secondary" onclick="sendMissionCommand('AUTO_MISSION')">OTONOM SÜRDÜR</button>
+          </div>
+
+          <div class="bottom-split">
+            <div class="hss-list-box">
+              <div class="sub-label">HSS BÖLGE YÖNETİMİ</div>
+              <div id="hss-controls-list" class="hss-controls"></div>
+            </div>
+            <div class="events-box">
+              <div class="sub-label">HAKEM OLAY KAYDI</div>
+              <ul id="event-log-list" class="event-list mono"></ul>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Video Preview Modal -->
+    <div id="video-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="log-drawer-head">
+          <span id="video-modal-title">Değerlendirme Videosu</span>
+          <button class="btn-xs" onclick="closeVideoModal()">Kapat ✕</button>
+        </div>
+        <video id="modal-video-player" controls width="640" style="max-width:100%;border-radius:8px;background:#000;"></video>
+      </div>
+    </div>
+
+    <div id="toast-banner" class="toast hidden"></div>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

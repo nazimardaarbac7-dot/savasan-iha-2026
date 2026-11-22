@@ -1,0 +1,71 @@
+networks:
+  savasan-net:
+    name: savasan-net
+    driver: bridge
+
+services:
+  mock-server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+      network: host
+    image: savasan-iha-mock-server:latest
+    container_name: savasan-mock-server
+    networks:
+      - savasan-net
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../mock_server:/app/mock_server
+    restart: unless-stopped
+
+  sim:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.sim
+      network: host
+    image: savasan-iha-sim:latest
+    container_name: savasan-sim
+    networks:
+      - savasan-net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "5760:5760"
+      - "5762:5762"
+      - "5763:5763"
+      - "5770:5770"
+      - "5772:5772"
+      - "5773:5773"
+      - "5780:5780"
+      - "5782:5782"
+      - "5783:5783"
+      - "5790:5790"
+      - "5792:5792"
+      - "5793:5793"
+      - "5800:5800"
+      - "5802:5802"
+      - "5803:5803"
+      - "8081:8081"
+    ipc: host
+    depends_on:
+      - mock-server
+    volumes:
+      - ..:/workspace
+      - /mnt/wslg:/mnt/wslg
+      - /mnt/wslg/.X11-unix:/tmp/.X11-unix
+    environment:
+      - DISPLAY=${DISPLAY:-:0}
+      - WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+      - XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir
+      - PULSE_SERVER=unix:/mnt/wslg/PulseServer
+      - LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-1}
+      - GALLIUM_DRIVER=${GALLIUM_DRIVER:-llvmpipe}
+      - QT_X11_NO_MITSHM=1
+      - ROS_DOMAIN_ID=0
+      - MOCK_SERVER_URL=http://mock-server:8000
+      - QGC_HOST=host.docker.internal
+      - SIM_HEADLESS=${SIM_HEADLESS:-0}
+      - RIVAL_COUNT=${RIVAL_COUNT:-2}
+    stdin_open: true
+    tty: true

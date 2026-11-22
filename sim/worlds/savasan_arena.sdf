@@ -1,0 +1,123 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <world name="savasan_arena">
+    <physics name="1ms" type="ignore">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+    <plugin filename="gz-sim-navsat-system" name="gz::sim::systems::NavSat"/>
+
+    <scene>
+      <ambient>0.85 0.85 0.85 1.0</ambient>
+      <background>0.53 0.75 0.96 1.0</background>
+      <sky></sky>
+    </scene>
+
+    <!-- Siirt competition airfield origin matching mock_server/arena_config.json -->
+    <spherical_coordinates>
+      <latitude_deg>37.977600</latitude_deg>
+      <longitude_deg>41.841700</longitude_deg>
+      <elevation>610.0</elevation>
+      <heading_deg>0</heading_deg>
+      <surface_model>EARTH_WGS84</surface_model>
+    </spherical_coordinates>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 100 0 0 0</pose>
+      <diffuse>0.9 0.9 0.85 1</diffuse>
+      <specular>0.6 0.6 0.6 1</specular>
+      <attenuation>
+        <range>5000</range>
+        <constant>0.9</constant>
+        <linear>0.001</linear>
+        <quadratic>0.0001</quadratic>
+      </attenuation>
+      <direction>-0.4 0.2 -0.9</direction>
+    </light>
+
+    <!-- NavSat world anchor -->
+    <model name="arena_origin">
+      <static>true</static>
+      <link name="link">
+        <sensor name="navsat_sensor" type="navsat">
+          <always_on>1</always_on>
+          <update_rate>1</update_rate>
+        </sensor>
+      </link>
+    </model>
+
+    <!-- Competition runway aligned North-South (+Y) -->
+    <include>
+      <uri>model://runway</uri>
+      <pose degrees="true">-29 545 0 0 0 0</pose>
+    </include>
+
+    <!-- Ownship fixed-wing (Blue livery, nose camera /uav_0/camera/image_raw, FDM 9002) -->
+    <include>
+      <uri>model://ownship_zephyr</uri>
+      <name>ownship_zephyr</name>
+      <pose degrees="true">0 0 0.22 0 0 180</pose>
+    </include>
+
+    <!-- Rival 1 fixed-wing (Red livery, FDM 9012) -->
+    <include>
+      <uri>model://rival_zephyr_1</uri>
+      <name>rival_zephyr_1</name>
+      <pose degrees="true">-6 18 0.22 0 0 180</pose>
+    </include>
+
+    <!-- Rival 2 fixed-wing (Amber livery, FDM 9022) -->
+    <include>
+      <uri>model://rival_zephyr_2</uri>
+      <name>rival_zephyr_2</name>
+      <pose degrees="true">6 18 0.22 0 0 180</pose>
+    </include>
+
+    <!-- Kamikaze 2m x 2m QR target with four 3m 45-deg blocker walls at ENU (180, 120, 0) -->
+    <include>
+      <uri>model://qr_kamikaze_target</uri>
+      <name>qr_kamikaze_target</name>
+      <pose>180 120 0 0 0 0</pose>
+    </include>
+
+    <!-- Translucent visual-only markers for active HSS no-fly cylinders -->
+    <model name="hss_visual_1">
+      <static>true</static>
+      <pose>-160 140 125 0 0 0</pose>
+      <link name="link">
+        <visual name="cylinder">
+          <cast_shadows>false</cast_shadows>
+          <geometry><cylinder><radius>60.0</radius><length>250.0</length></cylinder></geometry>
+          <material>
+            <ambient>1.0 0.1 0.1 0.15</ambient>
+            <diffuse>1.0 0.1 0.1 0.15</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="hss_visual_2">
+      <static>true</static>
+      <pose>220 -160 125 0 0 0</pose>
+      <link name="link">
+        <visual name="cylinder">
+          <cast_shadows>false</cast_shadows>
+          <geometry><cylinder><radius>75.0</radius><length>250.0</length></cylinder></geometry>
+          <material>
+            <ambient>1.0 0.1 0.1 0.15</ambient>
+            <diffuse>1.0 0.1 0.1 0.15</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>
