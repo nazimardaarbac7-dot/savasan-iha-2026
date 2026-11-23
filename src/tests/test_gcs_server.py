@@ -240,3 +240,42 @@ def test_gcs_control_center_system_and_video_endpoints(tmp_path: Path) -> None:
     assert client.get("/api/artifacts/video/sample.mp4").status_code == 200
     assert client.get("/api/artifacts/video/..secret.mp4").status_code == 400
     assert client.get("/api/artifacts/video/not_mp4.txt").status_code == 400
+
+
+def test_process_manager_native_windows_nvidia_detection(tmp_path: Path, monkeypatch) -> None:
+    from src.gcs.process_manager import SimulationProcessManager, _CommandResult
+
+    repo = tmp_path / "repo"
+    (repo / "docker").mkdir(parents=True, exist_ok=True)
+    (repo / "docker" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    (repo / "docker" / "docker-compose.nvidia.yml").write_text("services: {}\n", encoding="utf-8")
+
+    monkeypatch.setattr("src.gcs.process_manager.platform.system", lambda: "Windows")
+    monkeypatch.setattr("src.gcs.process_manager._find_docker_bin", lambda: "docker.exe")
+    monkeypatch.setattr("src.gcs.process_manager._resolve_wsl_distro", lambda: None)
+    monkeypatch.setattr(
+        "src.gcs.process_manager.detect_hardware_accelerators",
+        lambda: {"nvidia_gpu": True, "preferred_backend": "cuda"},
+    )
+
+    mgr = SimulationProcessManager(repo, tmp_path / "artifacts")
+    assert mgr._use_native_docker is True
+
+    monkeypatch.setattr(
+        mgr,
+        "_run_native_docker",
+        lambda args, cwd=None, extra_env=None, timeout_s=45.0: _CommandResult(
+            ok=True, returncode=0, stdout="Docker Desktop map[nvidia:{}]", stderr=""
+        ),
+    )
+
+    env = mgr.detect_environment(force=True)
+    assert env["docker_available"] is True
+    assert env["nvidia_docker"] is True
+    assert env["gpu_mode"] == "NVIDIA Hardware GL + CUDA"
+    assert mgr._compose_args_list(env) == [
+        "-f",
+        "docker/docker-compose.yml",
+        "-f",
+        "docker/docker-compose.nvidia.yml",
+    ]

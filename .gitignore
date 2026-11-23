@@ -11,3 +11,4 @@ __pycache__/
 eeprom.bin
 logs/
 terrain/
+USB_PAKETI/

@@ -8,8 +8,10 @@ echo   TEKNOFEST 2026 SAVASAN IHA - TEK TIK KONTROL MERKEZI
 echo ========================================================
 echo.
 
+set "USB_TOOLS=%~dp0..\kurulum_dosyalari"
 set "UV_BIN="
-for /f "delims=" %%I in ('where uv 2^>nul') do if not defined UV_BIN set "UV_BIN=%%I"
+if exist "%USB_TOOLS%\uv.exe" set "UV_BIN=%USB_TOOLS%\uv.exe"
+if not defined UV_BIN for /f "delims=" %%I in ('where uv 2^>nul') do if not defined UV_BIN set "UV_BIN=%%I"
 if not defined UV_BIN if exist "%USERPROFILE%\.local\bin\uv.exe" set "UV_BIN=%USERPROFILE%\.local\bin\uv.exe"
 if not defined UV_BIN if exist "%LOCALAPPDATA%\Microsoft\WinGet\Links\uv.exe" set "UV_BIN=%LOCALAPPDATA%\Microsoft\WinGet\Links\uv.exe"
 if not defined UV_BIN goto :fail_uv
@@ -26,8 +28,15 @@ if errorlevel 1 goto :fail_docker
 "%DOCKER_BIN%" image inspect savasan-iha-sim:latest >nul 2>&1 && "%DOCKER_BIN%" image inspect savasan-iha-mock-server:latest >nul 2>&1
 if not errorlevel 1 goto :images_ready
 
+if exist "%USB_TOOLS%\savasan-iha-images.tar.gz" goto :load_offline_images
 echo [2/3] Ilk kurulum tespit edildi: Docker imajlari olusturuluyor (sadece bir kez surer)...
 "%DOCKER_BIN%" compose -f docker/docker-compose.yml build
+if errorlevel 1 goto :fail_build
+goto :after_images
+
+:load_offline_images
+echo [2/3] USB paketinden hazir Docker imajlari yukleniyor (lutfen bekleyin)...
+"%DOCKER_BIN%" load -i "%USB_TOOLS%\savasan-iha-images.tar.gz"
 if errorlevel 1 goto :fail_build
 goto :after_images
 
@@ -70,6 +79,6 @@ if /i not "%~1"=="--check" pause
 exit /b 1
 
 :fail_build
-echo [HATA] Docker imaj derlemesi sirasinda hata olustu.
+echo [HATA] Docker imaj kurulumu/yuklemesi sirasinda hata olustu.
 if /i not "%~1"=="--check" pause
 exit /b 1
