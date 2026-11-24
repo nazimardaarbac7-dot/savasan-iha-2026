@@ -105,6 +105,7 @@ class AutonomyBlackboard:
     hss_circles: List[HssCircle] = field(default_factory=list)
     last_locked_team_id: Optional[int] = None
     active_target_id: Optional[int] = None
+    pursuit_enabled: bool = True
     visual_lock_command: Optional[GuidanceCommand] = None
     kamikaze_command: Optional[GuidanceCommand] = None
     landing_requested: bool = False
@@ -282,6 +283,9 @@ class MissionAutonomyTree:
         return Status.RUNNING
 
     def _act_air_to_air_pursuit(self, bb: AutonomyBlackboard) -> Status:
+        if not bb.pursuit_enabled:
+            bb.active_target_id = None
+            return Status.FAILURE
         selected = self.target_selector.select(
             own_enu=bb.own_enu,
             own_heading_deg=bb.own_state.heading_deg,

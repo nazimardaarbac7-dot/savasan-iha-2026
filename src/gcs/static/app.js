@@ -10,6 +10,7 @@ let trailHistory = {};
 let followOwnship = false;
 let mapInitializedBounds = false;
 let latestHssZones = [];
+let lastHssRenderKey = "";
 let latestVideoUrl = null;
 let latestVideoName = null;
 let rivalSelectSynced = false;
@@ -141,13 +142,18 @@ function updateUavsOnMap(state) {
     const tag = `${style.prefix} ${alt}m`;
 
     const icon = createUavDivIcon(tid, hdg, style.color, tag);
+    const tipText = `${t.name} | Alt ${alt}m | Spd ${spd} m/s`;
     if (!uavMarkers[tid]) {
-      uavMarkers[tid] = L.marker([lat, lon], { icon, zIndexOffset: tid === 1 ? 500 : 100 }).addTo(map);
+      uavMarkers[tid] = L.marker([lat, lon], { icon, zIndexOffset: tid === 1 ? 500 : 100 })
+        .bindTooltip(tipText)
+        .addTo(map);
     } else {
       uavMarkers[tid].setLatLng([lat, lon]);
       uavMarkers[tid].setIcon(icon);
+      if (typeof uavMarkers[tid].setTooltipContent === "function") {
+        uavMarkers[tid].setTooltipContent(tipText);
+      }
     }
-    uavMarkers[tid].bindTooltip(`${t.name} | Alt ${alt}m | Spd ${spd} m/s`);
 
     if (!trailHistory[tid]) trailHistory[tid] = [];
     const trail = trailHistory[tid];
@@ -163,6 +169,19 @@ function updateUavsOnMap(state) {
     }
 
     if (tid === 1 && followOwnship) map.panTo([lat, lon], { animate: false });
+  });
+
+  Object.keys(uavMarkers).forEach((k) => {
+    const tid = Number(k);
+    if (!activeIds.has(tid)) {
+      map.removeLayer(uavMarkers[tid]);
+      delete uavMarkers[tid];
+      if (uavTrails[tid]) {
+        map.removeLayer(uavTrails[tid]);
+        delete uavTrails[tid];
+      }
+      delete trailHistory[tid];
+    }
   });
 }
 
@@ -265,15 +284,21 @@ function updateTelemetryAndHud(state) {
   }
 
   const hssDiv = document.getElementById("hss-controls-list");
-  hssDiv.innerHTML = latestHssZones.map((z) => {
-    const active = z.active !== false;
-    return `<div class="hss-row">
-      <span>HSS #${z.id} (r=${z.hssYaricap}m)</span>
-      <button class="btn-xs" onclick="toggleHss(${z.id}, ${!active})" style="border-color:${active ? "#ef4444" : "#10b981"};color:${active ? "#fca5a5" : "#6ee7b7"};">
-        ${active ? "AKTİF (Kapat)" : "PASİF (Aç)"}
-      </button>
-    </div>`;
-  }).join("");
+  const hssKey = latestHssZones
+    .map((z) => `${z.id}:${z.hssYaricap}:${z.active !== false ? 1 : 0}`)
+    .join("|");
+  if (hssKey !== lastHssRenderKey) {
+    lastHssRenderKey = hssKey;
+    hssDiv.innerHTML = latestHssZones.map((z) => {
+      const active = z.active !== false;
+      return `<div class="hss-row">
+        <span>HSS #${z.id} (r=${z.hssYaricap}m)</span>
+        <button class="btn-xs" onclick="toggleHss(${z.id}, ${!active})" style="border-color:${active ? "#ef4444" : "#10b981"};color:${active ? "#fca5a5" : "#6ee7b7"};">
+          ${active ? "AKTİF (Kapat)" : "PASİF (Aç)"}
+        </button>
+      </div>`;
+    }).join("");
+  }
 
   const eventsEl = document.getElementById("event-log-list");
   const evs = (own && own.recent_events) || [];

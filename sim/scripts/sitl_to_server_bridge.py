@@ -108,15 +108,37 @@ def utc_server_time_dict() -> dict:
     }
 
 
+def _mission_runner_owns_ownship_telemetry(state_path: Path, fresh_s: float = 2.5) -> bool:
+    """Return True while mission_runner is actively publishing Team #1 telemetry with live lock-on state."""
+    try:
+        if not state_path.exists():
+            return False
+        age_s = time.time() - state_path.stat().st_mtime
+        if age_s > fresh_s:
+            return False
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        phase = str(data.get("mission_phase", "")).upper()
+        return phase not in ("", "IDLE", "TAKEOFF", "COMPLETED")
+    except Exception:
+        return False
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Stream 3-plane SITL telemetry to mock judge server.")
+    parser = argparse.ArgumentParser(description="Stream multi-plane SITL telemetry to mock judge server.")
     parser.add_argument("--server", default="http://127.0.0.1:8000", help="Mock server base URL")
     parser.add_argument("--config", default="/workspace/mock_server/arena_config.json", help="Arena config JSON")
     parser.add_argument("--base-port", type=int, default=5762, help="MAVLink TCP base port for instance 0")
     parser.add_argument("--port-step", type=int, default=10, help="Port offset per SITL instance")
     parser.add_argument("--rate-hz", type=float, default=1.0, help="Telemetry publish rate in Hz (1..2)")
     parser.add_argument("--max-teams", type=int, default=0, help="Max teams from config to bridge (0=all)")
+    parser.add_argument(
+        "--live-state-file",
+        default="/workspace/sim/artifacts/live_mission_state.json",
+        help="Path to mission_runner live state file for ownship telemetry handoff",
+    )
+    parser.add_argument("--ownship-team-id", type=int, default=1, help="Ownship team ID handed off to mission_runner")
     args = parser.parse_args()
+    live_state_path = Path(args.live_state_file)
 
     with Path(args.config).open("r", encoding="utf-8") as fh:
         cfg = json.load(fh)
@@ -139,8 +161,11 @@ def main() -> None:
 
     while True:
         loop_start = time.monotonic()
+        runner_active = _mission_runner_owns_ownship_telemetry(live_state_path)
         for team in active_teams:
             tid = int(team["takim_numarasi"])
+            if tid == args.ownship_team_id and runner_active:
+                continue
             client = clients[tid]
             if not logged_in[tid]:
                 try:

@@ -119,6 +119,7 @@ def test_gcs_index_state_and_websocket(tmp_path: Path) -> None:
     assert "/static/app.js" in idx.text
     js_res = client.get("/static/app.js")
     assert js_res.status_code == 200 and "/ws/telemetry" in js_res.text and "initPanelResizers" in js_res.text
+    assert "setTooltipContent" in js_res.text and "lastHssRenderKey" in js_res.text and "activeIds.has(tid)" in js_res.text
 
     health = client.get("/api/health")
     assert health.status_code == 200
@@ -153,11 +154,17 @@ def test_gcs_snapshot_priority_and_commands(tmp_path: Path) -> None:
     decoded0 = cv2.imdecode(arr0, cv2.IMREAD_COLOR)
     assert decoded0 is not None and decoded0.shape == (480, 640, 3)
 
-    # 2. Live HUD frame priority + command endpoints
+    # 2. Live HUD frame priority + RAM cache resilience + command endpoints
     client_live, art_dir = _make_mock_gcs_client(tmp_path, with_live_frame=True)
     snap1 = client_live.get("/api/snapshot.jpg")
     assert snap1.status_code == 200
     assert snap1.headers["x-frame-source"] == "live_hud"
+
+    # Transient disappearance of live_hud_frame.jpg should serve RAM cache instead of flashing archive/standby
+    (art_dir / "live_hud_frame.jpg").unlink()
+    snap_cached = client_live.get("/api/snapshot.jpg")
+    assert snap_cached.status_code == 200
+    assert snap_cached.headers["x-frame-source"] == "live_hud_cached"
 
     # Mission command queue file
     bad_cmd = client_live.post("/api/command/mission", json={"command": "INVALID_CMD"})

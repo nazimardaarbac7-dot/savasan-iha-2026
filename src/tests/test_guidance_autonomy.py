@@ -296,3 +296,29 @@ def test_behavior_tree_priority_ordering() -> None:
     res_rtl = tree.tick(AutonomyBlackboard(own_state=low_bat, own_enu=(585.0, 0.0, 95.0), rivals=[rear_threat], hss_circles=HSS_ZONES))
     assert res_rtl.active_branch == "EmergencyFailsafe"
     assert res_rtl.command.mode == "RTL"
+
+    # 7. PATROL mode (pursuit_enabled=False) skips AirToAirPursuit while keeping TailEvasion active!
+    tree.threat_detector.reset()
+    res_patrol_no_threat = tree.tick(
+        AutonomyBlackboard(
+            own_state=own_ok,
+            own_enu=(0.0, 0.0, 95.0),
+            rivals=[pursued_rival],
+            hss_circles=HSS_ZONES,
+            pursuit_enabled=False,
+            now_s=200.0,
+        )
+    )
+    assert res_patrol_no_threat.active_branch == "SafePatrol"
+
+    res_patrol_evade = tree.tick(
+        AutonomyBlackboard(
+            own_state=own_ok,
+            own_enu=(0.0, 0.0, 95.0),
+            rivals=[pursued_rival, rear_threat],
+            hss_circles=HSS_ZONES,
+            pursuit_enabled=False,
+            now_s=201.0,
+        )
+    )
+    assert res_patrol_evade.active_branch == "TailEvasion"

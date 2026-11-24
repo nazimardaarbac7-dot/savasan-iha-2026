@@ -10,15 +10,21 @@ import numpy as np
 
 from src.common.geo import Origin
 from src.flight_core.dubins_avoidance import HssCircle
+from src.guidance.target_selector import RivalTrack
 from src.mission_runner import (
     CompetitionConfig,
     GcsCommandPoller,
+    _fallback_team_from_label,
+    _hss_zones_to_circles,
+    associate_visual_target_to_rival,
     atomic_write_jpeg,
     atomic_write_json,
     build_rival_specs,
     create_detector,
+    select_non_blacklisted_visual_target,
 )
 from src.vision.detector import GazeboAirTargetDetector
+from src.vision.tracker import TrackedTarget
 
 
 def test_atomic_write_json_and_jpeg(tmp_path: Path) -> None:
@@ -95,3 +101,74 @@ def test_detector_factory_and_multi_rival_specs() -> None:
     cfg = CompetitionConfig(mission_mode="competition", rival_count=4)
     assert cfg.demo_mode is False
     assert CompetitionConfig(mission_mode="demo").demo_mode is True
+
+
+def test_visual_rival_association_and_blacklist_skip(tmp_path: Path) -> None:
+    from sim.scripts.sitl_to_server_bridge import _mission_runner_owns_ownship_telemetry
+
+    own_enu = (0.0, 0.0, 90.0)
+    # Rival 2 is closer (25m) but BEHIND ownship (heading North = 0 deg -> South is behind!)
+    rear_r2 = RivalTrack(2, 37.977, 41.841, 90.0, 0.0, -25.0, 0.0, 14.0, 0.0, 14.0, 0.0, 0.0, 10.0)
+    # Rival 4 is 110m directly AHEAD of ownship slightly to the right
+    front_r4 = RivalTrack(4, 37.978, 41.842, 90.0, 15.0, 110.0, 0.0, 14.0, 0.0, 14.0, 0.0, 0.0, 10.0)
+    # Rival 5 is 130m ahead to the left
+    front_r5 = RivalTrack(5, 37.978, 41.841, 90.0, -30.0, 130.0, 0.0, 14.0, 0.0, 14.0, 0.0, 0.0, 10.0)
+
+    vis_right = TrackedTarget(1, 340.0, 210.0, 390.0, 250.0, 0.9, 5, 5, 0, 0.0, 0.0, "uav_magenta")
+    vis_left = TrackedTarget(2, 220.0, 210.0, 265.0, 245.0, 0.85, 5, 5, 0, 0.0, 0.0, "uav_amber")
+
+    # Must ignore closer rear rival #2 and associate vis_right -> rival #4
+    assoc = associate_visual_target_to_rival(vis_right, 640, own_enu, own_heading_deg=0.0, rivals=[rear_r2, front_r4, front_r5])
+    assert assoc is not None and assoc.team_id == 4
+
+    # Label fallback supports teams 2..5
+    assert _fallback_team_from_label("uav_crimson") == 2
+    assert _fallback_team_from_label("uav_amber") == 3
+    assert _fallback_team_from_label("uav_magenta") == 4
+    assert _fallback_team_from_label("uav_orange") == 5
+
+    # When rival #4 is blacklisted, select_non_blacklisted_visual_target must skip vis_right and select vis_left (rival #5)
+    chosen, assoc_r, tid = select_non_blacklisted_visual_target(
+        vis_tracks=[vis_right, vis_left],
+        rivals=[rear_r2, front_r4, front_r5],
+        own_enu=own_enu,
+        own_heading_deg=0.0,
+        frame_width=640,
+        frame_height=480,
+        last_locked_team_id=4,
+    )
+    assert chosen is not None and chosen.track_id == 2
+    assert assoc_r is not None and tid == 5
+
+    # If ONLY the blacklisted target is visible, return (None, None, None) so BT breaks away to AirToAirPursuit
+    chosen_none, _, tid_none = select_non_blacklisted_visual_target(
+        vis_tracks=[vis_right],
+        rivals=[front_r4],
+        own_enu=own_enu,
+        own_heading_deg=0.0,
+        frame_width=640,
+        frame_height=480,
+        last_locked_team_id=4,
+    )
+    assert chosen_none is None and tid_none is None
+
+    # Dynamic HSS zone conversion filters inactive zones
+    orig = Origin(37.9776, 41.8417, 610.0)
+    circles = _hss_zones_to_circles(
+        [
+            {"id": 1, "hssEnlem": 37.97886, "hssBoylam": 41.839873, "hssYaricap": 60.0, "active": True},
+            {"id": 2, "hssEnlem": 37.97616, "hssBoylam": 41.844212, "hssYaricap": 75.0, "active": False},
+        ],
+        orig,
+    )
+    assert len(circles) == 1 and circles[0].zone_id == 1
+
+    # Bridge ownship telemetry handoff check
+    st_file = tmp_path / "live_mission_state.json"
+    assert _mission_runner_owns_ownship_telemetry(st_file) is False
+    st_file.write_text(json.dumps({"mission_phase": "TAKEOFF"}), encoding="utf-8")
+    assert _mission_runner_owns_ownship_telemetry(st_file) is False
+    st_file.write_text(json.dumps({"mission_phase": "COMPETITION_PURSUIT"}), encoding="utf-8")
+    assert _mission_runner_owns_ownship_telemetry(st_file) is True
+    st_file.write_text(json.dumps({"mission_phase": "COMPLETED"}), encoding="utf-8")
+    assert _mission_runner_owns_ownship_telemetry(st_file) is False

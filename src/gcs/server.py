@@ -145,11 +145,34 @@ class _FrameResolver:
         artifacts_dir: Path,
         cam_snapshot_url: Optional[str],
         http_client_factory: Callable[[], httpx.AsyncClient],
+        use_persistent_cam_client: bool = False,
+        cam_timeout_s: float = 1.4,
+        live_cache_ttl_s: float = 6.0,
     ) -> None:
         self.artifacts_dir = artifacts_dir
         self.cam_snapshot_url = cam_snapshot_url
         self._http_client_factory = http_client_factory
+        self._use_persistent_cam_client = use_persistent_cam_client
+        self._cam_timeout_s = cam_timeout_s
+        self._live_cache_ttl_s = live_cache_ttl_s
+        self._cam_client: Optional[httpx.AsyncClient] = None
+        self._last_live_bytes: Optional[bytes] = None
+        self._last_live_source: str = ""
+        self._last_live_mono: float = 0.0
         self._standby_bytes = _synthesize_standby_jpeg()
+
+    def _get_cam_client(self) -> httpx.AsyncClient:
+        if self._cam_client is None or self._cam_client.is_closed:
+            self._cam_client = httpx.AsyncClient(
+                timeout=self._cam_timeout_s,
+                limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+            )
+        return self._cam_client
+
+    async def aclose(self) -> None:
+        if self._cam_client is not None and not self._cam_client.is_closed:
+            await self._cam_client.aclose()
+        self._cam_client = None
 
     def _stamp_badge(self, raw_bytes: bytes, badge: str) -> bytes:
         arr = np.frombuffer(raw_bytes, dtype=np.uint8)
@@ -161,24 +184,39 @@ class _FrameResolver:
         ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         return bytes(buf) if ok else raw_bytes
 
+    def _cache_live(self, data: bytes, source: str) -> Tuple[bytes, str]:
+        self._last_live_bytes = data
+        self._last_live_source = source
+        self._last_live_mono = time.monotonic()
+        return data, source
+
     async def get_latest_jpeg(self) -> Tuple[bytes, str]:
         live_hud = self.artifacts_dir / "live_hud_frame.jpg"
         try:
             if live_hud.exists() and (time.time() - live_hud.stat().st_mtime) <= 3.5:
                 data = live_hud.read_bytes()
                 if len(data) > 512:
-                    return data, "live_hud"
+                    return self._cache_live(data, "live_hud")
         except OSError:
             pass
 
         if self.cam_snapshot_url:
             try:
-                async with self._http_client_factory() as client:
-                    resp = await client.get(self.cam_snapshot_url, timeout=0.6)
-                    if resp.status_code == 200 and len(resp.content) > 512:
-                        return resp.content, "cam_bridge"
+                if self._use_persistent_cam_client:
+                    resp = await self._get_cam_client().get(self.cam_snapshot_url, timeout=self._cam_timeout_s)
+                else:
+                    async with self._http_client_factory() as client:
+                        resp = await client.get(self.cam_snapshot_url, timeout=self._cam_timeout_s)
+                if resp.status_code == 200 and len(resp.content) > 512:
+                    return self._cache_live(resp.content, "cam_bridge")
             except Exception:
                 pass
+
+        if (
+            self._last_live_bytes is not None
+            and (time.monotonic() - self._last_live_mono) <= self._live_cache_ttl_s
+        ):
+            return self._last_live_bytes, f"{self._last_live_source}_cached"
 
         for candidate in (
             "competition_match_eval_last.jpg",
@@ -234,7 +272,12 @@ def create_app(
 
     client_factory = http_client_factory or default_client_factory
     fallback_cfg = _load_fallback_arena_config()
-    frame_resolver = _FrameResolver(art_dir, cam_url or None, client_factory)
+    frame_resolver = _FrameResolver(
+        art_dir,
+        cam_url or None,
+        client_factory,
+        use_persistent_cam_client=(http_client_factory is None),
+    )
     proc_mgr = process_manager or SimulationProcessManager(ROOT_DIR, art_dir)
 
     @asynccontextmanager
@@ -253,7 +296,10 @@ def create_app(
                     lp.default_exception_handler(context)
 
             loop.set_exception_handler(_win_quiet_handler)
-        yield
+        try:
+            yield
+        finally:
+            await frame_resolver.aclose()
 
     app = FastAPI(title="TEKNOFEST Savasan IHA Web GCS", version="2026.1.0", lifespan=_lifespan)
     if STATIC_DIR.exists():

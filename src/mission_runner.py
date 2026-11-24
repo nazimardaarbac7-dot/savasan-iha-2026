@@ -25,7 +25,7 @@ if _REPO_ROOT not in sys.path:
 
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -37,7 +37,8 @@ from src.flight_core.dubins_avoidance import HssCircle
 from src.flight_core.mavlink_client import ArduPlaneClient, PlaneState
 from src.flight_core.takeoff_landing import build_landing_mission, execute_autonomous_takeoff
 from src.guidance.apn_guidance import APNGuidance
-from src.guidance.target_selector import RivalTrack, parse_rival_tracks, propagate_tracks
+from src.guidance.particle_filter import MultiTargetParticleTracker
+from src.guidance.target_selector import RivalTrack, parse_rival_tracks
 from src.vision.detector import BaseDetector, GazeboAirTargetDetector, HybridDetector
 from src.vision.ibvs import IBVSController
 from src.vision.kamikaze import KamikazeMissionController, QrDetection, QrKamikazeReader
@@ -189,7 +190,7 @@ def _min_hss_clearance(enu_xy: Tuple[float, float], hss_circles: List[HssCircle]
 
 
 def _select_primary_visual_track(
-    tracks: List[TrackedTarget],
+    tracks: Sequence[TrackedTarget],
     preferred_id: Optional[int] = None,
     width: int = 640,
     height: int = 480,
@@ -207,6 +208,133 @@ def _select_primary_visual_track(
             t.w * t.h - 0.15 * math.hypot(t.cx - 0.5 * width, t.cy - 0.5 * height),
         ),
     )
+
+
+def _fallback_team_from_label(label: str) -> int:
+    """Map detector color label fallback to team_id when no 3D rival sits in nose cone."""
+    low = (label or "").lower()
+    if "crimson" in low or "red" in low:
+        return 2
+    if "magenta" in low or "pink" in low:
+        return 4
+    if "orange" in low:
+        return 5
+    if "amber" in low or "yellow" in low:
+        return 3
+    return 3
+
+
+def associate_visual_target_to_rival(
+    vis: TrackedTarget,
+    frame_width: int,
+    own_enu: Tuple[float, float, float],
+    own_heading_deg: float,
+    rivals: Sequence[RivalTrack],
+    hfov_rad: float = 0.88,
+    max_cone_deg: float = 48.0,
+    max_range_m: float = 600.0,
+) -> Optional[RivalTrack]:
+    """Associate a 2D nose-camera target with the geometrically consistent 3D rival ahead.
+
+    Rejects rivals outside the forward camera cone (behind or abeam ownship) and scores
+    forward candidates by pixel-azimuth agreement, 3D range, altitude delta, and color cue.
+    """
+    if not rivals:
+        return None
+
+    half_w = max(1.0, 0.5 * float(frame_width))
+    nx = max(-1.2, min(1.2, (vis.cx - half_w) / half_w))
+    cam_az_deg = math.degrees(math.atan(nx * math.tan(0.5 * hfov_rad)))
+    low_label = (vis.label or "").lower()
+
+    best_rival: Optional[RivalTrack] = None
+    best_cost = float("inf")
+    ox, oy, oz = own_enu
+
+    for r in rivals:
+        dx = r.east_m - ox
+        dy = r.north_m - oy
+        dz = r.alt_agl - oz
+        dist_h = math.hypot(dx, dy)
+        dist_3d = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if dist_h < 2.0 or dist_3d > max_range_m:
+            continue
+
+        brg_deg = math.degrees(math.atan2(dx, dy)) % 360.0
+        rel_az_deg = (brg_deg - own_heading_deg + 180.0) % 360.0 - 180.0
+        if abs(rel_az_deg) > max_cone_deg:
+            continue
+
+        az_err_deg = abs(rel_az_deg - cam_az_deg)
+        color_bias = 0.0
+        if ("crimson" in low_label and r.team_id == 2) or ("magenta" in low_label and r.team_id == 4):
+            color_bias = -6.0
+        elif "amber" in low_label and r.team_id in (3, 5):
+            color_bias = -4.0
+
+        cost = az_err_deg + 0.035 * dist_3d + 0.12 * abs(dz) + color_bias
+        if cost < best_cost:
+            best_cost = cost
+            best_rival = r
+
+    return best_rival
+
+
+def select_non_blacklisted_visual_target(
+    vis_tracks: Sequence[TrackedTarget],
+    rivals: Sequence[RivalTrack],
+    own_enu: Tuple[float, float, float],
+    own_heading_deg: float,
+    frame_width: int,
+    frame_height: int,
+    last_locked_team_id: Optional[int] = None,
+    preferred_track_id: Optional[int] = None,
+) -> Tuple[Optional[TrackedTarget], Optional[RivalTrack], Optional[int]]:
+    """Select the highest-priority visual track excluding the consecutively blacklisted team."""
+    if not vis_tracks:
+        return None, None, None
+
+    eligible_tracks: List[TrackedTarget] = []
+    assoc_map: Dict[int, Tuple[Optional[RivalTrack], int]] = {}
+
+    for vt in vis_tracks:
+        assoc = associate_visual_target_to_rival(
+            vis=vt,
+            frame_width=frame_width,
+            own_enu=own_enu,
+            own_heading_deg=own_heading_deg,
+            rivals=rivals,
+        )
+        lock_team = assoc.team_id if assoc is not None else _fallback_team_from_label(vt.label)
+        if last_locked_team_id is not None and lock_team == last_locked_team_id:
+            continue
+        eligible_tracks.append(vt)
+        assoc_map[vt.track_id] = (assoc, lock_team)
+
+    if not eligible_tracks:
+        return None, None, None
+
+    chosen = _select_primary_visual_track(
+        eligible_tracks,
+        preferred_id=preferred_track_id,
+        width=frame_width,
+        height=frame_height,
+    )
+    if chosen is None:
+        return None, None, None
+    assoc_rival, lock_team = assoc_map[chosen.track_id]
+    return chosen, assoc_rival, lock_team
+
+
+def _hss_zones_to_circles(zones: Sequence[Dict[str, Any]], origin: Origin) -> List[HssCircle]:
+    """Convert server /api/hss_koordinatlari records into active local ENU HssCircles."""
+    circles: List[HssCircle] = []
+    for z in zones:
+        if z.get("active", True) is False:
+            continue
+        ex, ny, _ = wgs84_to_enu(float(z["hssEnlem"]), float(z["hssBoylam"]), origin.alt, origin)
+        circles.append(HssCircle(zone_id=int(z["id"]), cx=ex, cy=ny, radius_m=float(z["hssYaricap"])))
+    return circles
 
 
 class NoseCameraSubscriber:
@@ -354,18 +482,22 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         min_dive_start_alt_m=106.0,
         approach_alt_m=114.0,
         dive_target_alt_m=4.0,
-        pullup_alt_m=11.5,
+        pullup_alt_m=17.5,
     )
+    pf_tracker = MultiTargetParticleTracker(origin=origin, num_particles=400)
 
     fleet = None
     min_hss_clearance = float("inf")
     last_cmd_aspd = -1.0
     last_cmd_trim = 80.0
     last_srv_poll = 0.0
+    last_hss_poll = 0.0
+    last_srv_err_log = 0.0
     last_guided_tx = 0.0
     last_gcs_publish = 0.0
     last_hud_publish = 0.0
     cached_tracks: List[RivalTrack] = []
+    latest_lock_telemetry: Tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
     lock_ack: Optional[Dict[str, Any]] = None
     locked_team_id: Optional[int] = None
     lockon_count = 0
@@ -427,22 +559,55 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
             own.set_param("TRIM_THROTTLE", round(trim, 1))
             last_cmd_trim = trim
 
+    def poll_hss_if_due(loop_t0: float) -> None:
+        nonlocal last_hss_poll, hss_circles, last_srv_err_log
+        if loop_t0 - last_hss_poll < 3.0:
+            return
+        last_hss_poll = loop_t0
+        try:
+            zones = server.get_hss_zones()
+            hss_circles = _hss_zones_to_circles(zones, origin)
+        except Exception as exc:
+            if loop_t0 - last_srv_err_log >= 5.0:
+                print(f"[mission_runner] Transient HSS poll error (keeping cached zones): {exc}", flush=True)
+                last_srv_err_log = loop_t0
+
     def poll_telemetry_if_due(st: PlaneState, loop_t0: float) -> None:
-        nonlocal last_srv_poll, cached_tracks
+        nonlocal last_srv_poll, cached_tracks, last_srv_err_log
+        poll_hss_if_due(loop_t0)
         if loop_t0 - last_srv_poll >= 0.95:
-            resp = server.send_telemetry(
-                lat=st.lat,
-                lon=st.lon,
-                alt_agl=st.alt_agl,
-                pitch_deg=st.pitch_deg,
-                heading_deg=st.heading_deg,
-                roll_deg=st.roll_deg,
-                speed_mps=st.groundspeed or st.airspeed,
-                battery_pct=st.battery_pct,
-                autonomous=1,
-            )
-            cached_tracks = parse_rival_tracks(resp.get("konumBilgileri", []), 1, origin, now=loop_t0, min_alt_agl_m=20.0)
             last_srv_poll = loop_t0
+            l_act, l_cx, l_cy, l_w, l_h = latest_lock_telemetry
+            try:
+                resp = server.send_telemetry(
+                    lat=st.lat,
+                    lon=st.lon,
+                    alt_agl=st.alt_agl,
+                    pitch_deg=st.pitch_deg,
+                    heading_deg=st.heading_deg,
+                    roll_deg=st.roll_deg,
+                    speed_mps=st.groundspeed or st.airspeed,
+                    battery_pct=st.battery_pct,
+                    autonomous=1,
+                    lockon_active=l_act,
+                    target_cx=l_cx,
+                    target_cy=l_cy,
+                    target_w=l_w,
+                    target_h=l_h,
+                )
+                cached_tracks = parse_rival_tracks(
+                    resp.get("konumBilgileri", []),
+                    1,
+                    origin,
+                    now=loop_t0,
+                    min_alt_agl_m=20.0,
+                )
+                pf_tracker.ingest_server_tracks(cached_tracks, now_s=loop_t0)
+            except Exception as exc:
+                server._logged_in = False
+                if loop_t0 - last_srv_err_log >= 5.0:
+                    print(f"[mission_runner] Transient telemetry HTTP error (continuing flight): {exc}", flush=True)
+                    last_srv_err_log = loop_t0
 
     def step_pursuit_tick(
         st: PlaneState,
@@ -453,8 +618,8 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         phase_label: str,
         enable_lockon: bool = True,
     ) -> Tuple[Optional[Dict[str, Any]], Optional[int], str]:
-        nonlocal last_guided_tx, locked_team_id, lockon_count, lock_ack
-        prop_tracks = propagate_tracks(cached_tracks, now=loop_t0)
+        nonlocal last_guided_tx, locked_team_id, lockon_count, lock_ack, latest_lock_telemetry, last_srv_err_log
+        prop_tracks = pf_tracker.predict_all(now_s=loop_t0)
         _, frame_bgr = cam.get_latest()
         vis_tracks: List[TrackedTarget] = []
         lock_st: Optional[LockOnStatus] = None
@@ -465,19 +630,17 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
             dets = detector.detect(frame_bgr)
             vis_tracks = tracker.update(frame_bgr, dets)
             pref_id = lock_engine._active_track_id if lock_engine._start_mono is not None else None
-            chosen_vis = _select_primary_visual_track(
-                vis_tracks,
-                preferred_id=pref_id,
-                width=frame_bgr.shape[1],
-                height=frame_bgr.shape[0],
+            chosen_vis, assoc_rival, lock_team = select_non_blacklisted_visual_target(
+                vis_tracks=vis_tracks,
+                rivals=prop_tracks,
+                own_enu=own_enu,
+                own_heading_deg=st.heading_deg,
+                frame_width=frame_bgr.shape[1],
+                frame_height=frame_bgr.shape[0],
+                last_locked_team_id=lock_engine.last_locked_team_id,
+                preferred_track_id=pref_id,
             )
-            if chosen_vis is not None:
-                assoc_rival = min(
-                    prop_tracks,
-                    key=lambda r: math.hypot(r.east_m - own_enu[0], r.north_m - own_enu[1]),
-                    default=None,
-                )
-                lock_team = assoc_rival.team_id if assoc_rival else (2 if "crimson" in chosen_vis.label else 3)
+            if chosen_vis is not None and lock_team is not None:
                 tgt_spd = assoc_rival.speed_mps if assoc_rival else 11.5
                 bb.visual_lock_command = ibvs.compute_command(
                     target=chosen_vis,
@@ -498,17 +661,23 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 )
                 if lock_st.completed_event is not None:
                     evt = lock_st.completed_event
-                    new_lock_ack = server.send_lockon(
-                        evt.start_time,
-                        evt.end_time,
-                        autonomous=1,
-                        target_team_id=evt.target_team_id,
-                    )
-                    lock_ack = new_lock_ack
-                    locked_team_id = evt.target_team_id
-                    if new_lock_ack.get("accepted"):
-                        lockon_count += 1
-                    bb.last_locked_team_id = evt.target_team_id
+                    try:
+                        new_lock_ack = server.send_lockon(
+                            evt.start_time,
+                            evt.end_time,
+                            autonomous=1,
+                            target_team_id=evt.target_team_id,
+                        )
+                        lock_ack = new_lock_ack
+                        locked_team_id = evt.target_team_id
+                        if new_lock_ack.get("accepted"):
+                            lockon_count += 1
+                        bb.last_locked_team_id = evt.target_team_id
+                    except Exception as exc:
+                        server._logged_in = False
+                        if loop_t0 - last_srv_err_log >= 5.0:
+                            print(f"[mission_runner] Transient send_lockon error: {exc}", flush=True)
+                            last_srv_err_log = loop_t0
             else:
                 lock_st = lock_engine.update(
                     target=None,
@@ -517,9 +686,27 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                     server_time_fn=server.estimated_server_time_dict,
                 )
 
+        if (
+            enable_lockon
+            and lock_st is not None
+            and (lock_st.active or lock_st.completed_event is not None)
+            and lock_st.bbox_xyxy is not None
+        ):
+            bx1, by1, bx2, by2 = lock_st.bbox_xyxy
+            latest_lock_telemetry = (
+                1,
+                int(round(0.5 * (bx1 + bx2))),
+                int(round(0.5 * (by1 + by2))),
+                int(max(0, bx2 - bx1)),
+                int(max(0, by2 - by1)),
+            )
+        else:
+            latest_lock_telemetry = (0, 0, 0, 0, 0)
+
         bb.own_state = st
         bb.own_enu = own_enu
-        bb.rivals = prop_tracks if enable_lockon else []
+        bb.rivals = prop_tracks
+        bb.pursuit_enabled = enable_lockon
         bb.hss_circles = hss_circles
         bb.last_locked_team_id = lock_engine.last_locked_team_id
         bb.now_s = loop_t0
@@ -554,8 +741,9 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
 
     def run_kamikaze_maneuver(tree: MissionAutonomyTree, bb: AutonomyBlackboard) -> bool:
         """Execute one >=100m Kamikaze QR dive & pull-up recovery; return False if interrupted."""
-        nonlocal last_guided_tx, last_cmd_trim, last_cmd_aspd, kamikaze_ack, kamikaze_result, min_hss_clearance
+        nonlocal last_guided_tx, last_cmd_trim, last_cmd_aspd, kamikaze_ack, kamikaze_result, min_hss_clearance, latest_lock_telemetry, last_srv_err_log
         bb.visual_lock_command = None
+        latest_lock_telemetry = (0, 0, 0, 0, 0)
         kamikaze_ctrl.start()
         prev_kami_phase = kamikaze_ctrl.phase
         dive_params_applied = False
@@ -624,7 +812,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
 
                 if phase_now in ("DIVE", "PULL_UP"):
                     cmd = cmd_k
-                    active_branch = f"KamikazeDive:{phase_now}"
+                    active_branch = "KamikazeDive"
                 else:
                     bb.own_state = st
                     bb.own_enu = own_enu
@@ -651,13 +839,19 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
 
                 if res_k is not None and this_run_ack is None:
                     kamikaze_result = res_k
-                    this_run_ack = server.send_kamikaze(res_k.start_time, res_k.end_time, res_k.qr_text)
-                    kamikaze_ack = this_run_ack
-                    print(
-                        f"[mission_runner] Kamikaze QR decoded: qr='{res_k.qr_text}' "
-                        f"dive_start={res_k.dive_start_alt_agl_m:.1f}m ack={this_run_ack}",
-                        flush=True,
-                    )
+                    try:
+                        this_run_ack = server.send_kamikaze(res_k.start_time, res_k.end_time, res_k.qr_text)
+                        kamikaze_ack = this_run_ack
+                        print(
+                            f"[mission_runner] Kamikaze QR decoded: qr='{res_k.qr_text}' "
+                            f"dive_start={res_k.dive_start_alt_agl_m:.1f}m ack={this_run_ack}",
+                            flush=True,
+                        )
+                    except Exception as exc:
+                        server._logged_in = False
+                        if loop_t0 - last_srv_err_log >= 5.0:
+                            print(f"[mission_runner] Transient send_kamikaze error: {exc}", flush=True)
+                            last_srv_err_log = loop_t0
 
                 publish_gcs_state("KAMIKAZE_DIVE", f"{active_branch}:{phase_now}", None, None)
 
@@ -697,7 +891,8 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
 
     def run_landing_loop() -> Optional[PlaneState]:
         """Execute autonomous 3-leg runway landing while streaming telemetry and HUD."""
-        nonlocal min_hss_clearance
+        nonlocal min_hss_clearance, latest_lock_telemetry
+        latest_lock_telemetry = (0, 0, 0, 0, 0)
         print("[mission_runner] Autonomous 3-Leg Runway Landing...", flush=True)
         own.set_param("TRIM_THROTTLE", 62.0)
         own.set_param("AIRSPEED_CRUISE", 15.0)
@@ -705,13 +900,21 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
 
         st_pre = own.get_state()
         e_pre, n_pre, _ = wgs84_to_enu(st_pre.lat, st_pre.lon, st_pre.alt_agl, origin)
-        landing_mission = build_landing_mission(origin, runway_center_x=0.0, approach_alt_m=55.0)
-        start_seq = 2 if e_pre < 60.0 and n_pre < -150.0 else 1
+        landing_mission = build_landing_mission(
+            origin,
+            runway_center_x=0.0,
+            approach_alt_m=55.0,
+            start_enu=(e_pre, n_pre),
+            start_heading_deg=st_pre.heading_deg,
+            hss_circles=hss_circles,
+            polygon_xy=polygon_xy,
+        )
         own.upload_mission(landing_mission)
-        own.set_current_mission_seq(start_seq)
+        own.set_current_mission_seq(1)
         if not own.set_mode("AUTO"):
             raise RuntimeError("Failed to enter AUTO mode for autonomous landing")
 
+        final_leg_seq = max(1, len(landing_mission) - 2)
         deadline = time.monotonic() + 180.0
         low_speed_since: Optional[float] = None
         last_log = time.monotonic()
@@ -737,7 +940,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
 
             publish_gcs_state("AUTONOMOUS_LANDING", f"AutonomousLanding:SEQ{st.mission_seq}", None, None)
 
-            if st.alt_agl <= 3.0 and st.groundspeed <= 6.0 and st.mission_seq >= 4:
+            if st.alt_agl <= 3.0 and st.groundspeed <= 6.0 and st.mission_seq >= final_leg_seq:
                 if low_speed_since is None:
                     low_speed_since = loop_t0
                 elif loop_t0 - low_speed_since >= 1.8:
@@ -926,6 +1129,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 poll_telemetry_if_due(st, loop_t0)
 
                 if active_mission == "RTL":
+                    latest_lock_telemetry = (0, 0, 0, 0, 0)
                     _, frame_bgr = cam.get_latest()
                     if frame_bgr is not None:
                         annotated = recorder.write_frame(frame_bgr, server.estimated_server_time_dict(), st, "EmergencyRTL")

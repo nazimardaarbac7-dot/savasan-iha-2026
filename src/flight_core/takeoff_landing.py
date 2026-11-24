@@ -130,54 +130,117 @@ def build_landing_mission(
     origin: Origin,
     runway_center_x: float = 0.0,
     approach_alt_m: float = 55.0,
+    start_enu: Optional[Tuple[float, float]] = None,
+    start_heading_deg: float = 0.0,
+    hss_circles: Optional[Sequence[HssCircle]] = None,
+    polygon_xy: Optional[Sequence[Tuple[float, float]]] = None,
 ) -> List[MissionWaypoint]:
-    """Build 3-leg fixed-wing runway landing mission aligned along North (+Y) runway."""
-    return [
-        _enu_wp(0, mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, runway_center_x, 0.0, 0.0, origin),
+    """Build 3-leg fixed-wing runway landing mission aligned along North (+Y) runway.
+
+    When ``start_enu`` and ``hss_circles`` are provided, prepends HSS-free Dubins
+    transit waypoints from ``start_enu`` to the safe approach entry so the aircraft
+    never cuts through an exclusion zone (e.g. HSS #2) on its way to downwind/base.
+    """
+    items: List[MissionWaypoint] = [
+        _enu_wp(0, mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, runway_center_x, 0.0, 0.0, origin)
+    ]
+    seq = 1
+
+    downwind_xy = (runway_center_x + 170.0, -340.0)
+    base_xy = (runway_center_x, -440.0)
+    skip_downwind = bool(start_enu is not None and start_enu[0] < 60.0 and start_enu[1] < -150.0)
+    entry_xy = base_xy if skip_downwind else downwind_xy
+
+    if start_enu is not None and hss_circles:
+        transit = plan_hss_free_path(
+            start_xy=start_enu,
+            start_yaw_enu_rad=heading_deg_to_enu_yaw_rad(start_heading_deg),
+            goal_xy=entry_xy,
+            hss_circles=hss_circles,
+            polygon_xy=polygon_xy,
+            turn_radius_m=55.0,
+            safety_margin_m=30.0,
+            step_m=55.0,
+        )
+        for wx, wy in transit.waypoints_xy[1:-1]:
+            if math.hypot(wx - entry_xy[0], wy - entry_xy[1]) < 35.0:
+                continue
+            items.append(
+                _enu_wp(
+                    seq,
+                    mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+                    wx,
+                    wy,
+                    approach_alt_m,
+                    origin,
+                    param2=35.0,
+                )
+            )
+            seq += 1
+
+    if not skip_downwind:
+        items.append(
+            _enu_wp(
+                seq,
+                mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+                downwind_xy[0],
+                downwind_xy[1],
+                approach_alt_m,
+                origin,
+                param2=35.0,
+            )
+        )
+        seq += 1
+
+    items.append(
         _enu_wp(
-            1,
+            seq,
             mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-            runway_center_x + 170.0,
-            -340.0,
-            approach_alt_m,
-            origin,
-            param2=35.0,
-        ),
-        _enu_wp(
-            2,
-            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-            runway_center_x,
-            -440.0,
+            base_xy[0],
+            base_xy[1],
             38.0,
             origin,
             param2=30.0,
-        ),
+        )
+    )
+    seq += 1
+
+    items.append(
         MissionWaypoint(
-            seq=3,
+            seq=seq,
             command=mavutil.mavlink.MAV_CMD_DO_LAND_START,
             lat=0.0,
             lon=0.0,
             alt_m=0.0,
             frame=mavutil.mavlink.MAV_FRAME_MISSION,
-        ),
+        )
+    )
+    seq += 1
+
+    items.append(
         _enu_wp(
-            4,
+            seq,
             mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
             runway_center_x,
             -260.0,
             22.0,
             origin,
             param2=20.0,
-        ),
+        )
+    )
+    seq += 1
+
+    items.append(
         _enu_wp(
-            5,
+            seq,
             mavutil.mavlink.MAV_CMD_NAV_LAND,
             runway_center_x,
             90.0,
             0.0,
             origin,
-        ),
-    ]
+        )
+    )
+    return items
 
 
 def execute_autonomous_takeoff(
@@ -216,24 +279,33 @@ def execute_autonomous_landing(
     origin: Origin,
     approach_alt_m: float = 55.0,
     timeout_s: float = 180.0,
+    hss_circles: Optional[Sequence[HssCircle]] = None,
+    polygon_xy: Optional[Sequence[Tuple[float, float]]] = None,
 ) -> PlaneState:
     """Upload 3-leg landing mission, fly approach & flare, and wait for touchdown."""
     st = client.get_state()
     east, north, _ = wgs84_to_enu(st.lat, st.lon, st.alt_agl, origin)
-    mission = build_landing_mission(origin, runway_center_x=0.0, approach_alt_m=approach_alt_m)
+    mission = build_landing_mission(
+        origin,
+        runway_center_x=0.0,
+        approach_alt_m=approach_alt_m,
+        start_enu=(east, north),
+        start_heading_deg=st.heading_deg,
+        hss_circles=hss_circles,
+        polygon_xy=polygon_xy,
+    )
 
-    # Start at leg 1 (downwind entry) or leg 2 (base-to-final) depending on position
-    start_seq = 2 if east < 60.0 and north < -150.0 else 1
     client.upload_mission(mission)
-    client.set_current_mission_seq(start_seq)
+    client.set_current_mission_seq(1)
     if not client.set_mode("AUTO"):
         raise RuntimeError("Failed to enter AUTO mode for landing")
 
+    final_leg_seq = max(1, len(mission) - 2)
     deadline = time.monotonic() + timeout_s
     low_speed_since: Optional[float] = None
     while time.monotonic() < deadline:
         st = client.get_state()
-        if st.alt_agl <= 2.5 and st.groundspeed <= 5.5 and st.mission_seq >= 4:
+        if st.alt_agl <= 2.5 and st.groundspeed <= 5.5 and st.mission_seq >= final_leg_seq:
             if low_speed_since is None:
                 low_speed_since = time.monotonic()
             elif time.monotonic() - low_speed_since >= 2.0:

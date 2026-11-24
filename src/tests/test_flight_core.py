@@ -155,3 +155,28 @@ def test_mission_builders_structure() -> None:
     cmds = [wp.command for wp in land]
     assert mavutil.mavlink.MAV_CMD_DO_LAND_START in cmds
     assert cmds[-1] == mavutil.mavlink.MAV_CMD_NAV_LAND
+    assert len(land) == 6
+
+    # Landing from NE (300, 150) where straight line to downwind (170, -340) cuts straight through HSS #2 (220, -160, r=75)
+    land_hss = build_landing_mission(
+        orig,
+        runway_center_x=0.0,
+        approach_alt_m=55.0,
+        start_enu=(300.0, 150.0),
+        start_heading_deg=180.0,
+        hss_circles=hss,
+        polygon_xy=poly_xy,
+    )
+    assert len(land_hss) > 6, "Expected HSS-free Dubins detour waypoints to be prepended before downwind"
+    nav_pts = [(300.0, 150.0)]
+    for wp in land_hss[1:]:
+        if wp.command == mavutil.mavlink.MAV_CMD_DO_LAND_START:
+            break
+        if wp.command == mavutil.mavlink.MAV_CMD_NAV_WAYPOINT:
+            ex, ny, _ = wgs84_to_enu(wp.lat, wp.lon, wp.alt_m, orig)
+            nav_pts.append((ex, ny))
+    for i in range(1, len(nav_pts)):
+        ax, ay = nav_pts[i - 1]
+        bx, by = nav_pts[i]
+        for z in hss:
+            assert not segment_intersects_circle_2d(ax, ay, bx, by, z.cx, z.cy, z.radius_m + 10.0)
