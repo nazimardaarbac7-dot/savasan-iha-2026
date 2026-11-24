@@ -187,8 +187,11 @@ class SimulationProcessManager:
 
     def _compose_args_list(self, env_info: Dict[str, Any]) -> List[str]:
         args = ["-f", "docker/docker-compose.yml"]
-        if env_info.get("nvidia_docker") and (self.repo_root / "docker" / "docker-compose.nvidia.yml").exists():
-            args.extend(["-f", "docker/docker-compose.nvidia.yml"])
+        if env_info.get("nvidia_docker"):
+            if self.is_windows and (self.repo_root / "docker" / "docker-compose.wsl-nvidia.yml").exists():
+                args.extend(["-f", "docker/docker-compose.wsl-nvidia.yml"])
+            elif (self.repo_root / "docker" / "docker-compose.nvidia.yml").exists():
+                args.extend(["-f", "docker/docker-compose.nvidia.yml"])
         return args
 
     def _compose_files_flag(self, env_info: Dict[str, Any]) -> str:
@@ -254,7 +257,13 @@ class SimulationProcessManager:
         headless_val = 1 if headless else 0
         self._append_log(f"[YKI] Starting simulation (headless={headless_val}, rivals={rival_count}, gpu={env_info['nvidia_docker']})...")
 
-        if self._use_native_docker:
+        # On Windows, launching 3D Gazebo GUI needs real /mnt/wslg/.X11-unix/X0 from Linux WSL distro.
+        use_wsl_for_gui = bool(self.is_windows and not headless and self.wsl_distro)
+        if self._use_native_docker and not use_wsl_for_gui:
+            if self.is_windows and not headless and not self.wsl_distro:
+                self._append_log(
+                    "[YKI][BILGI] 3B Gazebo masaustu penceresi icin WSL2 Ubuntu/WSLg gerekli; Web YKI kamerasi icin Headless mod otomatik aciliyor."
+                )
             compose_args = self._compose_args_list(env_info)
             res = self._run_native_docker(
                 ["compose", *compose_args, "up", "-d", "--force-recreate"],
@@ -262,6 +271,16 @@ class SimulationProcessManager:
                 extra_env={"SIM_HEADLESS": str(headless_val), "RIVAL_COUNT": str(rival_count)},
                 timeout_s=90.0,
             )
+            if not res.ok and env_info.get("nvidia_docker"):
+                self._append_log(
+                    f"[YKI][WARN] NVIDIA Docker katmani baslatilamadi ({res.stderr or res.stdout}); CPU/Software GL ile yeniden deneniyor..."
+                )
+                res = self._run_native_docker(
+                    ["compose", "-f", "docker/docker-compose.yml", "up", "-d", "--force-recreate"],
+                    cwd=self.repo_root,
+                    extra_env={"SIM_HEADLESS": str(headless_val), "RIVAL_COUNT": str(rival_count)},
+                    timeout_s=90.0,
+                )
         else:
             compose_flags = self._compose_files_flag(env_info)
             repo = self._repo_posix()
@@ -270,6 +289,15 @@ class SimulationProcessManager:
                 f"docker compose {compose_flags} up -d --force-recreate"
             )
             res = self._run_bash(cmd, timeout_s=90.0)
+            if not res.ok and env_info.get("nvidia_docker"):
+                self._append_log(
+                    f"[YKI][WARN] NVIDIA Docker katmani baslatilamadi ({res.stderr or res.stdout}); CPU/Software GL ile yeniden deneniyor..."
+                )
+                fallback_cmd = (
+                    f"cd '{repo}' && export SIM_HEADLESS={headless_val} RIVAL_COUNT={rival_count} && "
+                    "docker compose -f docker/docker-compose.yml up -d --force-recreate"
+                )
+                res = self._run_bash(fallback_cmd, timeout_s=90.0)
 
         if not res.ok:
             self._append_log(f"[YKI] ERROR starting sim: {res.stderr or res.stdout}")

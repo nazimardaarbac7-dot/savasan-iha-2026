@@ -19,14 +19,31 @@ if [ "${RIVAL_COUNT}" -ge 4 ]; then
 else
     WORLD_FILE="/workspace/sim/worlds/savasan_arena.sdf"
 fi
-GZ_ARGS=(-v 3 -r)
-if [ "${SIM_HEADLESS:-0}" = "1" ]; then
-    GZ_ARGS+=(-s)
+
+EFFECTIVE_HEADLESS="${SIM_HEADLESS:-0}"
+if [ "${EFFECTIVE_HEADLESS}" = "0" ] && [ ! -S /tmp/.X11-unix/X0 ]; then
+    echo "[entrypoint][WARN] X11/WSLg socket (/tmp/.X11-unix/X0) missing; switching to Headless (-s) so camera & SITLs stay online."
+    EFFECTIVE_HEADLESS=1
 fi
 
-echo "[entrypoint] Starting Gazebo Harmonic (SIM_HEADLESS=${SIM_HEADLESS:-0}, RIVAL_COUNT=${RIVAL_COUNT})..."
-gz sim "${GZ_ARGS[@]}" "${WORLD_FILE}" &
-GZ_PID=$!
+if [ "${LIBGL_ALWAYS_SOFTWARE:-1}" = "0" ] && [ "${GALLIUM_DRIVER:-}" = "d3d12" ]; then
+    if [ ! -e /dev/dxg ] || [ ! -f /usr/lib/wsl/lib/libd3d12.so ]; then
+        echo "[entrypoint][WARN] WSLg D3D12 device/lib missing; falling back to Software GL (llvmpipe)."
+        export LIBGL_ALWAYS_SOFTWARE=1
+        export GALLIUM_DRIVER=llvmpipe
+    fi
+fi
+
+launch_gazebo() {
+    local headless_flag="$1"
+    local -a gz_args=(-v 3 -r)
+    if [ "${headless_flag}" = "1" ]; then
+        gz_args+=(-s)
+    fi
+    echo "[entrypoint] Starting Gazebo Harmonic (headless=${headless_flag}, gl_sw=${LIBGL_ALWAYS_SOFTWARE:-1}, gallium=${GALLIUM_DRIVER:-default}, RIVAL_COUNT=${RIVAL_COUNT})..."
+    gz sim "${gz_args[@]}" "${WORLD_FILE}" > /tmp/gz_sim.log 2>&1 &
+    GZ_PID=$!
+}
 
 cleanup() {
     echo "[entrypoint] Shutting down processes..."
@@ -34,11 +51,29 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Wait for Gazebo FDM port 9002 (ownship) before starting ArduPlane SITL
+launch_gazebo "${EFFECTIVE_HEADLESS}"
+RETRIED_SAFE=0
+
+# Wait for Gazebo FDM/clock readiness; self-heal with Software GL + Headless if hardware GL/WSLg crashes early
 echo "[entrypoint] Waiting for Gazebo FDM socket / world startup..."
 for _ in $(seq 1 45); do
     if gz topic -l 2>/dev/null | grep -q "/clock"; then
         break
+    fi
+    if ! kill -0 "${GZ_PID}" 2>/dev/null; then
+        echo "[entrypoint][WARN] Gazebo process exited early (see /tmp/gz_sim.log):"
+        tail -n 15 /tmp/gz_sim.log || true
+        if [ "${RETRIED_SAFE}" = "0" ] && { [ "${LIBGL_ALWAYS_SOFTWARE:-1}" = "0" ] || [ "${EFFECTIVE_HEADLESS}" = "0" ]; }; then
+            echo "[entrypoint][WARN] Retrying automatically with Software GL (llvmpipe) + Headless (-s)..."
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export GALLIUM_DRIVER=llvmpipe
+            EFFECTIVE_HEADLESS=1
+            RETRIED_SAFE=1
+            launch_gazebo 1
+            continue
+        fi
+        echo "[entrypoint][ERROR] Gazebo failed even in safe Software GL + Headless mode."
+        exit 1
     fi
     sleep 1
 done

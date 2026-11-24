@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 import json
 import math
 import os
 from pathlib import Path
+import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -236,7 +237,25 @@ def create_app(
     frame_resolver = _FrameResolver(art_dir, cam_url or None, client_factory)
     proc_mgr = process_manager or SimulationProcessManager(ROOT_DIR, art_dir)
 
-    app = FastAPI(title="TEKNOFEST Savasan IHA Web GCS", version="2026.1.0")
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        if sys.platform == "win32":
+            loop = asyncio.get_running_loop()
+            prev_handler = loop.get_exception_handler()
+
+            def _win_quiet_handler(lp: asyncio.AbstractEventLoop, context: Dict[str, Any]) -> None:
+                exc = context.get("exception")
+                if isinstance(exc, ConnectionResetError) and getattr(exc, "winerror", None) == 10054:
+                    return
+                if prev_handler is not None:
+                    prev_handler(lp, context)
+                else:
+                    lp.default_exception_handler(context)
+
+            loop.set_exception_handler(_win_quiet_handler)
+        yield
+
+    app = FastAPI(title="TEKNOFEST Savasan IHA Web GCS", version="2026.1.0", lifespan=_lifespan)
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -365,6 +384,10 @@ def create_app(
         if not index_file.exists():
             return JSONResponse({"error": "Frontend assets missing"}, status_code=404)
         return FileResponse(index_file)
+
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return Response(status_code=204)
 
     @app.get("/api/health")
     async def health() -> Dict[str, Any]:

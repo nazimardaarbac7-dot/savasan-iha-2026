@@ -249,6 +249,7 @@ def test_process_manager_native_windows_nvidia_detection(tmp_path: Path, monkeyp
     (repo / "docker").mkdir(parents=True, exist_ok=True)
     (repo / "docker" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
     (repo / "docker" / "docker-compose.nvidia.yml").write_text("services: {}\n", encoding="utf-8")
+    (repo / "docker" / "docker-compose.wsl-nvidia.yml").write_text("services: {}\n", encoding="utf-8")
 
     monkeypatch.setattr("src.gcs.process_manager.platform.system", lambda: "Windows")
     monkeypatch.setattr("src.gcs.process_manager._find_docker_bin", lambda: "docker.exe")
@@ -273,6 +274,15 @@ def test_process_manager_native_windows_nvidia_detection(tmp_path: Path, monkeyp
     assert env["docker_available"] is True
     assert env["nvidia_docker"] is True
     assert env["gpu_mode"] == "NVIDIA Hardware GL + CUDA"
+    assert mgr._compose_args_list(env) == [
+        "-f",
+        "docker/docker-compose.yml",
+        "-f",
+        "docker/docker-compose.wsl-nvidia.yml",
+    ]
+
+    # Native Linux picks docker-compose.nvidia.yml instead of WSL override
+    mgr.is_windows = False
     assert mgr._compose_args_list(env) == [
         "-f",
         "docker/docker-compose.yml",

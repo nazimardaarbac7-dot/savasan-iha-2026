@@ -3,7 +3,6 @@ services:
     environment:
       - LIBGL_ALWAYS_SOFTWARE=0
       - GALLIUM_DRIVER=
-      - MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=all
     deploy:
