@@ -112,10 +112,13 @@ def test_gcs_index_state_and_websocket(tmp_path: Path) -> None:
     idx = client.get("/")
     assert idx.status_code == 200
     assert "tactical-map" in idx.text
+    assert "col-resizer" in idx.text
+    assert "cam-height-resizer" in idx.text
+    assert "openCameraModal" in idx.text
     assert "/video_feed" in idx.text
     assert "/static/app.js" in idx.text
     js_res = client.get("/static/app.js")
-    assert js_res.status_code == 200 and "/ws/telemetry" in js_res.text
+    assert js_res.status_code == 200 and "/ws/telemetry" in js_res.text and "initPanelResizers" in js_res.text
 
     health = client.get("/api/health")
     assert health.status_code == 200

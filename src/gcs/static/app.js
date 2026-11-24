@@ -423,6 +423,99 @@ function closeVideoModal() {
   document.getElementById("video-modal").classList.add("hidden");
 }
 
+function openCameraModal() {
+  const modal = document.getElementById("camera-modal");
+  const img = document.getElementById("modal-camera-img");
+  if (!modal || !img) return;
+  img.src = `/video_feed?t=${Date.now()}`;
+  modal.classList.remove("hidden");
+}
+
+function closeCameraModal() {
+  const modal = document.getElementById("camera-modal");
+  const img = document.getElementById("modal-camera-img");
+  if (img) img.src = "";
+  if (modal) modal.classList.add("hidden");
+}
+
+function initPanelResizers() {
+  const grid = document.getElementById("main-grid");
+  const colResizer = document.getElementById("col-resizer");
+  const rowResizer = document.getElementById("cam-height-resizer");
+  const camWrap = document.getElementById("video-frame-wrap");
+
+  if (camWrap) {
+    camWrap.addEventListener("dblclick", openCameraModal);
+  }
+
+  window.addEventListener("keydown", (evt) => {
+    if (evt.key === "Escape") {
+      closeCameraModal();
+      closeVideoModal();
+    }
+  });
+
+  if (grid && colResizer) {
+    let draggingCol = false;
+    colResizer.addEventListener("pointerdown", (evt) => {
+      draggingCol = true;
+      colResizer.classList.add("dragging");
+      colResizer.setPointerCapture(evt.pointerId);
+      evt.preventDefault();
+    });
+    colResizer.addEventListener("pointermove", (evt) => {
+      if (!draggingCol) return;
+      const rect = grid.getBoundingClientRect();
+      const rel = Math.max(0.24, Math.min(0.78, (evt.clientX - rect.left) / Math.max(1, rect.width)));
+      grid.style.setProperty("--left-col-fr", `${(rel * 2.45).toFixed(3)}fr`);
+      grid.style.setProperty("--right-col-fr", `${((1 - rel) * 2.45).toFixed(3)}fr`);
+      if (map) map.invalidateSize();
+    });
+    const endCol = () => {
+      if (!draggingCol) return;
+      draggingCol = false;
+      colResizer.classList.remove("dragging");
+      if (map) map.invalidateSize();
+    };
+    colResizer.addEventListener("pointerup", endCol);
+    colResizer.addEventListener("pointercancel", endCol);
+    colResizer.addEventListener("dblclick", () => {
+      grid.style.setProperty("--left-col-fr", "1.45fr");
+      grid.style.setProperty("--right-col-fr", "1fr");
+      if (map) map.invalidateSize();
+    });
+  }
+
+  if (rowResizer && camWrap) {
+    let draggingRow = false;
+    let startY = 0;
+    let startH = 210;
+    rowResizer.addEventListener("pointerdown", (evt) => {
+      draggingRow = true;
+      startY = evt.clientY;
+      startH = camWrap.getBoundingClientRect().height;
+      rowResizer.classList.add("dragging");
+      rowResizer.setPointerCapture(evt.pointerId);
+      evt.preventDefault();
+    });
+    rowResizer.addEventListener("pointermove", (evt) => {
+      if (!draggingRow) return;
+      const nextH = Math.round(Math.max(150, Math.min(580, startH + (evt.clientY - startY))));
+      document.documentElement.style.setProperty("--cam-height", `${nextH}px`);
+    });
+    const endRow = () => {
+      if (!draggingRow) return;
+      draggingRow = false;
+      rowResizer.classList.remove("dragging");
+    };
+    rowResizer.addEventListener("pointerup", endRow);
+    rowResizer.addEventListener("pointercancel", endRow);
+    rowResizer.addEventListener("dblclick", () => {
+      document.documentElement.style.setProperty("--cam-height", "210px");
+    });
+  }
+}
+
 function connectWebSocket() {
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const url = `${proto}://${window.location.host}/ws/telemetry`;
@@ -508,6 +601,7 @@ function clearTrails() {
 
 window.addEventListener("DOMContentLoaded", async () => {
   initMap();
+  initPanelResizers();
   refreshSystemStatus();
   setInterval(refreshSystemStatus, 2000);
   try {

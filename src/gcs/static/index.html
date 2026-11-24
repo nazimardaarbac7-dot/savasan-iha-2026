@@ -116,7 +116,7 @@
     </section>
 
     <!-- Main 2-Column Tactical Grid -->
-    <main class="main-grid">
+    <main class="main-grid" id="main-grid">
       <!-- LEFT: Mandatory TEKNOFEST Tactical Map -->
       <section class="panel map-panel">
         <div class="panel-header">
@@ -154,6 +154,8 @@
         </div>
       </section>
 
+      <div id="col-resizer" class="col-resizer" title="Yanlardan sürükleyerek harita / kamera genişliğini ayarlayın (çift tıkla sıfırla)"></div>
+
       <!-- RIGHT COLUMN: Nose Cam HUD + Telemetry + Scoreboard & Operator Commands -->
       <aside class="right-column">
         <section class="panel video-panel">
@@ -165,11 +167,13 @@
             <div class="video-badges">
               <span class="chip" id="rec-chip">REC HAZIR</span>
               <span class="chip chip-cyan" id="qr-chip">QR BEKLEME</span>
+              <button class="btn-xs" id="btn-expand-cam" onclick="openCameraModal()" title="Kamera görüntüsünü büyük pencerede aç">⛶ Büyüt</button>
             </div>
           </div>
-          <div class="video-frame-wrap">
+          <div class="video-frame-wrap" id="video-frame-wrap">
             <img id="video-feed-img" src="/video_feed" alt="Live Nose Camera HUD" />
           </div>
+          <div id="cam-height-resizer" class="row-resizer" title="Aşağı/yukarı sürükleyerek kamera yüksekliğini ayarlayın (çift tıkla sıfırla)"></div>
           <div class="lock-bar-wrap">
             <div class="lock-bar-labels">
               <span>OTONOM KİLİTLENME SÜRESİ</span>
@@ -273,12 +277,12 @@
           </div>
 
           <div class="cmd-grid">
-            <button class="btn btn-primary" onclick="sendMissionCommand('PURSUIT')">KİLİT AVINA DÖN</button>
-            <button class="btn btn-amber" onclick="sendMissionCommand('KAMIKAZE')">KAMİKAZE DALIŞ</button>
-            <button class="btn btn-secondary" onclick="sendMissionCommand('PATROL')">DEVRİYE</button>
-            <button class="btn btn-emerald" onclick="sendMissionCommand('LAND')">OTONOM İNİŞ</button>
-            <button class="btn btn-danger" onclick="sendMissionCommand('RTL')">EVE DÖN (RTL)</button>
-            <button class="btn btn-secondary" onclick="sendMissionCommand('AUTO_MISSION')">OTONOM SÜRDÜR</button>
+            <button class="btn btn-primary" onclick="sendMissionCommand('PURSUIT')" title="Kilitlenme moduna dönüp rakip avını ve görsel kilitlenmeyi başlatır">KİLİT AVINA DÖN</button>
+            <button class="btn btn-amber" onclick="sendMissionCommand('KAMIKAZE')" title=">=100m irtifaya tırmanıp QR dalışı (+300) yapar, ardından kilit avına döner">KAMİKAZE DALIŞ</button>
+            <button class="btn btn-secondary" onclick="sendMissionCommand('PATROL')" title="Görsel kilitleme açmadan HSS güvenli şekilde alanda devriye/izleme uçar">DEVRİYE</button>
+            <button class="btn btn-emerald" onclick="sendMissionCommand('LAND')" title="3 bacaklı yaklaşma ile piste otonom iniş yapıp motoru kapatır">OTONOM İNİŞ</button>
+            <button class="btn btn-danger" onclick="sendMissionCommand('RTL')" title="Acil Eve Dönüş: Uçağı doğrudan kalkış noktasına RTL modunda getirir">EVE DÖN (RTL)</button>
+            <button class="btn btn-secondary" onclick="sendMissionCommand('AUTO_MISSION')" title="RTL veya Devriye sonrası tam otonom av/kilit döngüsünü devam ettirir">OTONOM SÜRDÜR</button>
           </div>
 
           <div class="bottom-split">
@@ -294,6 +298,17 @@
         </section>
       </aside>
     </main>
+
+    <!-- Live Nose Camera Enlarge Modal -->
+    <div id="camera-modal" class="modal hidden" onclick="if (event.target === this) closeCameraModal();">
+      <div class="modal-card modal-card-cam">
+        <div class="log-drawer-head">
+          <span>BURUN KAMERASI HUD (GENİŞ GÖRÜNÜM)</span>
+          <button class="btn-xs" onclick="closeCameraModal()">Kapat ✕</button>
+        </div>
+        <img id="modal-camera-img" alt="Genişletilmiş Burun Kamerası HUD" />
+      </div>
+    </div>
 
     <!-- Video Preview Modal -->
     <div id="video-modal" class="modal hidden">
