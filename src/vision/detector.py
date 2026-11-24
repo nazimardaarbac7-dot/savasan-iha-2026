@@ -362,7 +362,7 @@ class TensorRTDetector(BaseDetector):
             xyxy = boxes.xyxy.cpu().numpy()
             confs = boxes.conf.cpu().numpy()
             clss = boxes.cls.cpu().numpy()
-            for (x1, y1, x2, y2), sc, cid in zip(xyxy, confs, clss):
+            for (x1, y1, x2, y2), sc, cid in zip(xyxy, confs, clss, strict=True):
                 out.append(
                     Detection(
                         x1=float(x1),
@@ -455,21 +455,26 @@ class GazeboAirTargetDetector(BaseDetector):
         hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
         sat = hsv[:, :, 1]
 
-        # Crimson & coral-orange Zephyr masks (Hue wraps near 0 and 180)
-        red_lo = cv2.inRange(hsv, np.array([0, 85, 50], dtype=np.uint8), np.array([10, 255, 255], dtype=np.uint8))
+        # Crimson Zephyr mask (rival_zephyr_1, Hue ~ 0 / 180)
+        red_lo = cv2.inRange(hsv, np.array([0, 85, 50], dtype=np.uint8), np.array([6, 255, 255], dtype=np.uint8))
         red_hi = cv2.inRange(hsv, np.array([168, 85, 50], dtype=np.uint8), np.array([180, 255, 255], dtype=np.uint8))
         red_mask = cv2.bitwise_or(red_lo, red_hi)
         red_mask = cv2.morphologyEx(red_mask, cv2.MORPH_CLOSE, self._close_kernel)
 
-        # Vivid amber / coral Zephyr mask
-        amber_mask = cv2.inRange(hsv, np.array([11, 115, 80], dtype=np.uint8), np.array([25, 255, 255], dtype=np.uint8))
+        # Vivid orange Zephyr mask (rival_zephyr_4, Hue ~ 9-10)
+        orange_mask = cv2.inRange(hsv, np.array([7, 100, 65], dtype=np.uint8), np.array([14, 255, 255], dtype=np.uint8))
+        orange_mask = cv2.morphologyEx(orange_mask, cv2.MORPH_CLOSE, self._close_kernel)
+
+        # Vivid amber / gold Zephyr mask (rival_zephyr_2, Hue ~ 20)
+        amber_mask = cv2.inRange(hsv, np.array([15, 115, 80], dtype=np.uint8), np.array([26, 255, 255], dtype=np.uint8))
         amber_mask = cv2.morphologyEx(amber_mask, cv2.MORPH_CLOSE, self._close_kernel)
 
-        # Vivid magenta Zephyr mask (rival_zephyr_3)
+        # Vivid magenta Zephyr mask (rival_zephyr_3, Hue ~ 157)
         magenta_mask = cv2.inRange(hsv, np.array([140, 90, 60], dtype=np.uint8), np.array([167, 255, 255], dtype=np.uint8))
         magenta_mask = cv2.morphologyEx(magenta_mask, cv2.MORPH_CLOSE, self._close_kernel)
 
         dets = self._contours_to_detections(red_mask, sat, w, h, label="uav_crimson", base_conf=0.52)
+        dets.extend(self._contours_to_detections(orange_mask, sat, w, h, label="uav_orange", base_conf=0.49))
         dets.extend(self._contours_to_detections(amber_mask, sat, w, h, label="uav_amber", base_conf=0.46))
         dets.extend(self._contours_to_detections(magenta_mask, sat, w, h, label="uav_magenta", base_conf=0.48))
 

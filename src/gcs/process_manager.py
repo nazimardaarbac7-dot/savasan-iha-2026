@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-import json
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
 import threading
-import time
 from typing import Any, Deque, Dict, List, Optional
 
 from src.vision.detector import detect_hardware_accelerators
@@ -264,6 +262,8 @@ class SimulationProcessManager:
                 self._append_log(
                     "[YKI][BILGI] 3B Gazebo masaustu penceresi icin WSL2 Ubuntu/WSLg gerekli; Web YKI kamerasi icin Headless mod otomatik aciliyor."
                 )
+                headless = True
+                headless_val = 1
             compose_args = self._compose_args_list(env_info)
             res = self._run_native_docker(
                 ["compose", *compose_args, "up", "-d", "--force-recreate"],

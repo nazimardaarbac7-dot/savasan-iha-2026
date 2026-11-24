@@ -67,16 +67,37 @@ class CompetitionServerClient:
     def _update_clock_offset(self, st: Dict[str, int]) -> None:
         local_now = datetime.now(timezone.utc)
         try:
-            srv_dt = local_now.replace(
-                day=int(st["gun"]),
-                hour=int(st["saat"]),
-                minute=int(st["dakika"]),
-                second=int(st["saniye"]),
-                microsecond=int(st["milisaniye"]) * 1000,
-            )
-            self._clock_offset = srv_dt - local_now
+            day = int(st["gun"])
+            hour = int(st["saat"])
+            minute = int(st["dakika"])
+            second = int(st["saniye"])
+            micro = int(st["milisaniye"]) * 1000
         except Exception:
-            pass
+            return
+
+        # Resolve day-of-month across previous, current, and next calendar months
+        # so UTC month rollovers (e.g. 31st 23:59:59 -> 1st 00:00:00) never jump by ~30 days.
+        candidates = []
+        for delta_m in (-1, 0, 1):
+            y = local_now.year
+            m = local_now.month + delta_m
+            if m < 1:
+                y -= 1
+                m = 12
+            elif m > 12:
+                y += 1
+                m = 1
+            try:
+                candidates.append(datetime(y, m, day, hour, minute, second, micro, tzinfo=timezone.utc))
+            except ValueError:
+                continue
+
+        if not candidates:
+            return
+        best = min(candidates, key=lambda dt: abs((dt - local_now).total_seconds()))
+        offset = best - local_now
+        if abs(offset.total_seconds()) <= 86400.0:
+            self._clock_offset = offset
 
     def estimated_server_datetime(self) -> datetime:
         return datetime.now(timezone.utc) + self._clock_offset

@@ -324,6 +324,19 @@ class ArduPlaneClient:
                 self._param_cond.wait(timeout=rem)
             return self._params[name]
 
+    def set_param_nowait(self, name: str, value: float) -> None:
+        """Send an ArduPlane parameter update without blocking on PARAM_VALUE ACK."""
+        assert self._conn is not None
+        pname = name.encode("ascii")
+        with self._tx_lock:
+            self._conn.mav.param_set_send(
+                self._conn.target_system,
+                self._conn.target_component,
+                pname,
+                float(value),
+                mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
+            )
+
     def get_param(self, name: str, timeout_s: float = 5.0) -> float:
         """Fetch an ArduPlane parameter value."""
         assert self._conn is not None

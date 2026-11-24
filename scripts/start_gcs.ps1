@@ -7,8 +7,8 @@ $ErrorActionPreference = "Stop"
 
 if ($StartCamBridge) {
     Write-Host "Starting ROS 2 camera bridge inside savasan-sim on port 8081..."
-    Start-Process -NoNewWindow -FilePath "wsl" -ArgumentList @(
-        "-d", "Ubuntu-24.04", "--", "docker", "exec", "savasan-sim",
+    Start-Process -NoNewWindow -FilePath "docker" -ArgumentList @(
+        "exec", "savasan-sim",
         "bash", "-lc", "source /opt/ros/jazzy/setup.bash && python3 /workspace/src/gcs/cam_bridge.py"
     )
 }

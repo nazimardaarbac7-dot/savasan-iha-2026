@@ -137,13 +137,16 @@ def test_mission_builders_structure() -> None:
 
     patrol = build_patrol_mission(
         orig,
-        start_enu=(0.0, 0.0),
-        start_heading_deg=0.0,
-        patrol_waypoints_enu=[(-300.0, 200.0), (250.0, 250.0), (250.0, -250.0), (-250.0, -250.0)],
+        start_enu=(-60.0, 340.0),
+        start_heading_deg=14.0,
+        patrol_waypoints_enu=[(350.0, 220.0), (460.0, -80.0), (380.0, -340.0), (350.0, -40.0)],
         hss_circles=hss,
         polygon_xy=poly_xy,
     )
     assert patrol[-1].command == mavutil.mavlink.MAV_CMD_DO_JUMP
+    jump_target = patrol[int(patrol[-1].param1)]
+    j_e, j_n, _ = wgs84_to_enu(jump_target.lat, jump_target.lon, jump_target.alt_m, orig)
+    assert math.hypot(j_e - 350.0, j_n - 220.0) < 5.0, f"DO_JUMP should loop to patrol_waypoints_enu[0], not {(j_e, j_n)}"
     for wp in patrol[:-1]:
         if wp.command == mavutil.mavlink.MAV_CMD_NAV_WAYPOINT:
             ex, ny, _ = wgs84_to_enu(wp.lat, wp.lon, wp.alt_m, orig)

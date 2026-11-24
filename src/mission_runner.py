@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -267,10 +268,13 @@ def associate_visual_target_to_rival(
 
         az_err_deg = abs(rel_az_deg - cam_az_deg)
         color_bias = 0.0
-        if ("crimson" in low_label and r.team_id == 2) or ("magenta" in low_label and r.team_id == 4):
+        if (
+            ("crimson" in low_label and r.team_id == 2)
+            or ("amber" in low_label and r.team_id == 3)
+            or ("magenta" in low_label and r.team_id == 4)
+            or ("orange" in low_label and r.team_id == 5)
+        ):
             color_bias = -6.0
-        elif "amber" in low_label and r.team_id in (3, 5):
-            color_bias = -4.0
 
         cost = az_err_deg + 0.035 * dist_3d + 0.12 * abs(dz) + color_bias
         if cost < best_cost:
@@ -451,16 +455,12 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
     signal.signal(signal.SIGTERM, _on_signal)
 
     server = CompetitionServerClient(base_url=cfg.mock_url, kadi="takim1", sifre="sifre1", team_id=1)
-    if cfg.reset_scoreboard:
-        server.admin_reset()
-    server.login()
-    server.get_server_time()
-
     own = ArduPlaneClient(cfg.mavlink_url)
     cam = NoseCameraSubscriber("/uav_0/camera/image_raw")
     cmd_poller = GcsCommandPoller(cfg.artifacts_dir / "gcs_command.json")
 
-    eval_mp4 = cfg.artifacts_dir / "competition_match_eval.mp4"
+    run_stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    eval_mp4 = cfg.artifacts_dir / f"competition_match_eval_{run_stamp}.mp4"
     lock_jpg = cfg.artifacts_dir / "e2e_lockon_frame.jpg"
     qr_jpg = cfg.artifacts_dir / "e2e_kamikaze_qr.jpg"
     last_jpg = cfg.artifacts_dir / "competition_match_eval_last.jpg"
@@ -513,10 +513,11 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         target_team_id: Optional[int],
         lock_status: Optional[LockOnStatus],
         rec_active: bool = True,
+        force: bool = False,
     ) -> None:
         nonlocal last_gcs_publish
         now = time.monotonic()
-        if now - last_gcs_publish < 0.25:
+        if not force and (now - last_gcs_publish < 0.25):
             return
         last_gcs_publish = now
         atomic_write_json(
@@ -546,6 +547,19 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
             last_hud_publish = now
             atomic_write_jpeg(live_hud_jpg, annotated_bgr, quality=80)
 
+    def safe_set_param(name: str, value: float, timeout_s: float = 2.0, confirm: bool = True) -> None:
+        try:
+            if confirm:
+                own.set_param(name, value, timeout_s=timeout_s)
+            else:
+                own.set_param_nowait(name, value)
+        except Exception as exc:
+            try:
+                own.set_param_nowait(name, value)
+            except Exception:
+                pass
+            print(f"[mission_runner] Non-fatal MAVLink param '{name}={value}' warning: {exc}", flush=True)
+
     def apply_speed_cmd(desired_speed: float, alt_deficit_m: float = 0.0) -> None:
         nonlocal last_cmd_aspd, last_cmd_trim
         eff_speed = max(desired_speed, 15.0) if alt_deficit_m > 3.0 else desired_speed
@@ -556,7 +570,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         if alt_deficit_m > 3.0:
             trim = max(trim, 82.0)
         if abs(trim - last_cmd_trim) >= 4.0:
-            own.set_param("TRIM_THROTTLE", round(trim, 1))
+            safe_set_param("TRIM_THROTTLE", round(trim, 1), confirm=False)
             last_cmd_trim = trim
 
     def poll_hss_if_due(loop_t0: float) -> None:
@@ -652,6 +666,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                     rival_speed_mps=tgt_spd,
                     dt_s=0.05,
                 )
+                prev_locked_tid = lock_engine.last_locked_team_id
                 lock_st = lock_engine.update(
                     target=chosen_vis,
                     frame_shape=frame_bgr.shape[:2],
@@ -661,30 +676,47 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 )
                 if lock_st.completed_event is not None:
                     evt = lock_st.completed_event
-                    try:
-                        new_lock_ack = server.send_lockon(
-                            evt.start_time,
-                            evt.end_time,
-                            autonomous=1,
-                            target_team_id=evt.target_team_id,
-                        )
-                        lock_ack = new_lock_ack
+                    ack_resp: Optional[Dict[str, Any]] = None
+                    for attempt in range(2):
+                        try:
+                            ack_resp = server.send_lockon(
+                                evt.start_time,
+                                evt.end_time,
+                                autonomous=1,
+                                target_team_id=evt.target_team_id,
+                            )
+                            break
+                        except Exception as exc:
+                            server._logged_in = False
+                            if attempt == 0:
+                                time.sleep(0.15)
+                            elif loop_t0 - last_srv_err_log >= 5.0:
+                                print(f"[mission_runner] Transient send_lockon error: {exc}", flush=True)
+                                last_srv_err_log = loop_t0
+                    if ack_resp is not None and ack_resp.get("accepted"):
+                        new_lock_ack = ack_resp
+                        lock_ack = ack_resp
                         locked_team_id = evt.target_team_id
-                        if new_lock_ack.get("accepted"):
-                            lockon_count += 1
+                        lockon_count += 1
                         bb.last_locked_team_id = evt.target_team_id
-                    except Exception as exc:
-                        server._logged_in = False
-                        if loop_t0 - last_srv_err_log >= 5.0:
-                            print(f"[mission_runner] Transient send_lockon error: {exc}", flush=True)
-                            last_srv_err_log = loop_t0
+                    else:
+                        # Keep local blacklist synchronized with judge server when claim failed or was rejected
+                        reasons = ack_resp.get("reasons", []) if isinstance(ack_resp, dict) else []
+                        if not any("consecutive_same_target" in str(r) for r in reasons):
+                            lock_engine.rollback_last_lock(prev_locked_tid)
+                            bb.last_locked_team_id = prev_locked_tid
+                        if isinstance(ack_resp, dict):
+                            print(f"[mission_runner] Lock-On rejected by server (team={evt.target_team_id}): {ack_resp}", flush=True)
             else:
+                ibvs.reset()
                 lock_st = lock_engine.update(
                     target=None,
                     frame_shape=frame_bgr.shape[:2],
                     now_mono=loop_t0,
                     server_time_fn=server.estimated_server_time_dict,
                 )
+        else:
+            ibvs.reset()
 
         if (
             enable_lockon
@@ -723,7 +755,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 lock_status=lock_st,
             )
             maybe_publish_hud(annotated)
-            if lock_st is not None and lock_st.completed_event is not None:
+            if new_lock_ack is not None and new_lock_ack.get("accepted"):
                 atomic_write_jpeg(lock_jpg, annotated, quality=92)
                 atomic_write_jpeg(cfg.artifacts_dir / f"lockon_{lockon_count}.jpg", annotated, quality=90)
             atomic_write_jpeg(last_jpg, annotated, quality=85)
@@ -739,17 +771,23 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
 
         return new_lock_ack, sel_tid, res.active_branch
 
-    def run_kamikaze_maneuver(tree: MissionAutonomyTree, bb: AutonomyBlackboard) -> bool:
-        """Execute one >=100m Kamikaze QR dive & pull-up recovery; return False if interrupted."""
+    def run_kamikaze_maneuver(tree: MissionAutonomyTree, bb: AutonomyBlackboard) -> str:
+        """Execute one >=100m Kamikaze QR dive & pull-up recovery.
+
+        Returns one of: 'COMPLETED', 'RTL', 'LAND', 'PATROL', 'PURSUIT', 'TIMEOUT', 'STOPPED'.
+        """
         nonlocal last_guided_tx, last_cmd_trim, last_cmd_aspd, kamikaze_ack, kamikaze_result, min_hss_clearance, latest_lock_telemetry, last_srv_err_log
         bb.visual_lock_command = None
+        ibvs.reset()
         latest_lock_telemetry = (0, 0, 0, 0, 0)
         kamikaze_ctrl.start()
         prev_kami_phase = kamikaze_ctrl.phase
         dive_params_applied = False
+        pending_land = False
         deadline = time.monotonic() + 175.0
         last_log = time.monotonic()
         this_run_ack: Optional[Dict[str, Any]] = None
+        pending_kami_res = None
 
         try:
             while time.monotonic() < deadline and not stop_requested:
@@ -761,11 +799,19 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 op_cmd = cmd_poller.poll()
                 if op_cmd == "RTL":
                     own.set_mode("RTL")
-                    return False
+                    return "RTL"
                 if op_cmd == "LAND":
-                    return False
+                    if prev_kami_phase in ("DIVE", "PULL_UP") and own_enu[2] < 48.0:
+                        # Never enter landing nose-down at low altitude; pull up safely first!
+                        pending_land = True
+                        kamikaze_ctrl.phase = "PULL_UP"
+                        print("[mission_runner][KAMIKAZE] LAND queued -> completing safe PULL_UP above 48m first.", flush=True)
+                    else:
+                        return "LAND"
+                if op_cmd == "PATROL" and prev_kami_phase == "CLIMB_TO_IP":
+                    return "PATROL"
                 if op_cmd in ("PURSUIT", "AUTO_MISSION") and prev_kami_phase == "CLIMB_TO_IP":
-                    return True
+                    return "PURSUIT"
 
                 poll_telemetry_if_due(st, loop_t0)
 
@@ -793,22 +839,25 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                     if phase_now == "DIVE" and not dive_params_applied:
                         own.goto_guided(cmd_k.carrot_lat, cmd_k.carrot_lon, cmd_k.carrot_alt_agl)
                         last_guided_tx = loop_t0
-                        own.set_param("TECS_SINK_MAX", 15.0)
-                        own.set_param("PTCH_LIM_MIN_DEG", -39.0)
-                        own.set_param("TRIM_THROTTLE", 38.0)
+                        safe_set_param("TECS_SINK_MAX", 15.0)
+                        safe_set_param("PTCH_LIM_MIN_DEG", -39.0)
+                        safe_set_param("TRIM_THROTTLE", 38.0)
                         last_cmd_trim = 38.0
                         dive_params_applied = True
                     elif phase_now == "PULL_UP" and dive_params_applied:
                         own.goto_guided(cmd_k.carrot_lat, cmd_k.carrot_lon, cmd_k.carrot_alt_agl)
                         last_guided_tx = loop_t0
-                        own.set_param("PTCH_LIM_MIN_DEG", -5.0)
-                        own.set_param("TECS_SINK_MAX", 10.0)
-                        own.set_param("TRIM_THROTTLE", 95.0)
+                        safe_set_param("PTCH_LIM_MIN_DEG", -5.0)
+                        safe_set_param("TECS_SINK_MAX", 10.0)
+                        safe_set_param("TRIM_THROTTLE", 95.0)
                         own.set_airspeed(22.0)
                         last_cmd_trim = 95.0
                         last_cmd_aspd = 22.0
                         dive_params_applied = False
                     prev_kami_phase = phase_now
+
+                if pending_land and own_enu[2] >= 48.0:
+                    return "LAND"
 
                 if phase_now in ("DIVE", "PULL_UP"):
                     cmd = cmd_k
@@ -837,21 +886,33 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                         atomic_write_jpeg(qr_jpg, annotated, quality=92)
                     atomic_write_jpeg(last_jpg, annotated, quality=85)
 
-                if res_k is not None and this_run_ack is None:
+                if res_k is not None:
                     kamikaze_result = res_k
-                    try:
-                        this_run_ack = server.send_kamikaze(res_k.start_time, res_k.end_time, res_k.qr_text)
-                        kamikaze_ack = this_run_ack
-                        print(
-                            f"[mission_runner] Kamikaze QR decoded: qr='{res_k.qr_text}' "
-                            f"dive_start={res_k.dive_start_alt_agl_m:.1f}m ack={this_run_ack}",
-                            flush=True,
-                        )
-                    except Exception as exc:
-                        server._logged_in = False
-                        if loop_t0 - last_srv_err_log >= 5.0:
-                            print(f"[mission_runner] Transient send_kamikaze error: {exc}", flush=True)
-                            last_srv_err_log = loop_t0
+                    pending_kami_res = res_k
+
+                if pending_kami_res is not None and this_run_ack is None:
+                    for attempt in range(2):
+                        try:
+                            this_run_ack = server.send_kamikaze(
+                                pending_kami_res.start_time,
+                                pending_kami_res.end_time,
+                                pending_kami_res.qr_text,
+                            )
+                            kamikaze_ack = this_run_ack
+                            pending_kami_res = None
+                            print(
+                                f"[mission_runner] Kamikaze QR decoded: qr='{kamikaze_result.qr_text}' "
+                                f"dive_start={kamikaze_result.dive_start_alt_agl_m:.1f}m ack={this_run_ack}",
+                                flush=True,
+                            )
+                            break
+                        except Exception as exc:
+                            server._logged_in = False
+                            if attempt == 0:
+                                time.sleep(0.15)
+                            elif loop_t0 - last_srv_err_log >= 5.0:
+                                print(f"[mission_runner] Transient send_kamikaze error (will retry): {exc}", flush=True)
+                                last_srv_err_log = loop_t0
 
                 publish_gcs_state("KAMIKAZE_DIVE", f"{active_branch}:{phase_now}", None, None)
 
@@ -860,7 +921,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                         f"[mission_runner] Kamikaze pull-up completed safely (min_alt={kamikaze_ctrl.min_alt_during_dive:.1f}m)",
                         flush=True,
                     )
-                    return True
+                    return "LAND" if pending_land else "COMPLETED"
 
                 guided_period = 1.0 if phase_now == "DIVE" else 0.35
                 if loop_t0 - last_guided_tx >= guided_period:
@@ -879,12 +940,19 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 dt_sleep = 0.05 - (time.monotonic() - loop_t0)
                 if dt_sleep > 0:
                     time.sleep(dt_sleep)
-            return True
+
+            if stop_requested:
+                return "STOPPED"
+            print("[mission_runner][KAMIKAZE] Timed out after 175s before completing dive; resuming normal flight.", flush=True)
+            return "LAND" if pending_land else "TIMEOUT"
         finally:
-            own.set_param("TECS_SINK_MAX", 10.0)
-            own.set_param("PTCH_LIM_MIN_DEG", -25.0)
-            own.set_param("TRIM_THROTTLE", 80.0)
-            own.set_airspeed(18.0)
+            safe_set_param("TECS_SINK_MAX", 10.0)
+            safe_set_param("PTCH_LIM_MIN_DEG", -25.0)
+            safe_set_param("TRIM_THROTTLE", 80.0)
+            try:
+                own.set_airspeed(18.0)
+            except Exception:
+                pass
             last_cmd_trim = 80.0
             last_cmd_aspd = 18.0
             bb.kamikaze_command = None
@@ -893,9 +961,10 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         """Execute autonomous 3-leg runway landing while streaming telemetry and HUD."""
         nonlocal min_hss_clearance, latest_lock_telemetry
         latest_lock_telemetry = (0, 0, 0, 0, 0)
+        ibvs.reset()
         print("[mission_runner] Autonomous 3-Leg Runway Landing...", flush=True)
-        own.set_param("TRIM_THROTTLE", 62.0)
-        own.set_param("AIRSPEED_CRUISE", 15.0)
+        safe_set_param("TRIM_THROTTLE", 62.0)
+        safe_set_param("AIRSPEED_CRUISE", 15.0)
         own.set_airspeed(14.0)
 
         st_pre = own.get_state()
@@ -969,6 +1038,11 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         return None
 
     try:
+        if cfg.reset_scoreboard:
+            server.admin_reset()
+        server.login()
+        server.get_server_time()
+
         cam.start()
         cam.wait_for_frame(timeout_s=15.0)
 
@@ -993,14 +1067,21 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         own.set_param("AIRSPEED_CRUISE", 18.0)
         own.set_param("TRIM_THROTTLE", 80.0)
 
-        publish_gcs_state("TAKEOFF", "AutonomousTakeoff", None, None)
-        takeoff_state = execute_autonomous_takeoff(own, origin, target_alt_m=85.0, timeout_s=95.0)
-        if not own.set_mode("GUIDED"):
-            raise RuntimeError("Ownship failed to switch to GUIDED")
-        print(
-            f"[mission_runner] Takeoff complete: alt={takeoff_state.alt_agl:.1f}m aspd={takeoff_state.airspeed:.1f}m/s mode={cfg.mission_mode}",
-            flush=True,
+        publish_gcs_state("TAKEOFF", "AutonomousTakeoff", None, None, force=True)
+        takeoff_state = execute_autonomous_takeoff(
+            own,
+            origin,
+            target_alt_m=85.0,
+            timeout_s=95.0,
+            stop_fn=lambda: stop_requested,
         )
+        if not stop_requested:
+            if not own.set_mode("GUIDED"):
+                raise RuntimeError("Ownship failed to switch to GUIDED")
+            print(
+                f"[mission_runner] Takeoff complete: alt={takeoff_state.alt_agl:.1f}m aspd={takeoff_state.airspeed:.1f}m/s mode={cfg.mission_mode}",
+                flush=True,
+            )
 
         # Wait until rivals appear on server telemetry
         t_wait = time.monotonic() + 25.0
@@ -1097,21 +1178,30 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 if op_cmd:
                     print(f"[mission_runner] Operator GCS command received: {op_cmd}", flush=True)
                     if op_cmd == "KAMIKAZE":
-                        kamikaze_ok = run_kamikaze_maneuver(tree, bb)
-                        if stop_requested:
+                        kami_outcome = run_kamikaze_maneuver(tree, bb)
+                        if stop_requested or kami_outcome == "STOPPED":
                             break
-                        if not kamikaze_ok:
-                            cur_mode = own.get_state().mode
-                            if cur_mode == "RTL":
-                                active_mission = "RTL"
-                                continue
+                        if kami_outcome == "RTL":
+                            active_mission = "RTL"
+                            continue
+                        if kami_outcome == "LAND":
                             landing_state = run_landing_loop()
                             break
-                        # Automatically resume hunting after Kamikaze pull-up!
+                        if kami_outcome == "PATROL":
+                            own.set_mode("GUIDED")
+                            tracker.reset()
+                            ibvs.reset()
+                            active_mission = "PATROL"
+                            continue
+                        # Automatically resume hunting after Kamikaze pull-up / abort / timeout!
                         own.set_mode("GUIDED")
                         tracker.reset()
+                        ibvs.reset()
                         active_mission = "PURSUIT"
-                        print("[mission_runner] Kamikaze complete -> resuming continuous PURSUIT!", flush=True)
+                        if kami_outcome == "COMPLETED":
+                            print("[mission_runner] Kamikaze complete -> resuming continuous PURSUIT!", flush=True)
+                        else:
+                            print(f"[mission_runner] Kamikaze exited ({kami_outcome}) -> resuming PURSUIT.", flush=True)
                         continue
                     elif op_cmd == "LAND":
                         landing_state = run_landing_loop()
@@ -1121,6 +1211,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                         active_mission = "RTL"
                     elif op_cmd == "PATROL":
                         own.set_mode("GUIDED")
+                        ibvs.reset()
                         active_mission = "PATROL"
                     elif op_cmd in ("PURSUIT", "AUTO_MISSION"):
                         own.set_mode("GUIDED")
@@ -1146,13 +1237,14 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                         f"COMPETITION_{active_mission}",
                         enable_lockon=(active_mission == "PURSUIT"),
                     )
-                    if new_ack is not None:
+                    if new_ack is not None and new_ack.get("accepted"):
                         print(
                             f"[mission_runner] Lock-On #{lockon_count} accepted (+500 pts)! team={locked_team_id}; "
                             "blacklisting target and continuing hunt...",
                             flush=True,
                         )
                         tracker.reset()
+                        ibvs.reset()
                         bb.visual_lock_command = None
                     if sel_tid is not None and locked_team_id is not None and sel_tid != locked_team_id and sel_tid not in switched_target_ids:
                         switched_target_ids.append(sel_tid)
@@ -1177,8 +1269,18 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         mp4_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if cap.isOpened() else 0
         cap.release()
 
-        sb = server.get_scoreboard()
-        t1_sb = next(t for t in sb.get("teams", []) if int(t["takim_numarasi"]) == 1)
+        try:
+            sb = server.get_scoreboard()
+            t1_sb = next(t for t in sb.get("teams", []) if int(t["takim_numarasi"]) == 1)
+        except Exception:
+            t1_sb = {
+                "total_score": 0.0,
+                "autonomous_lockons": lockon_count,
+                "kamikaze_done": bool(kamikaze_ack and kamikaze_ack.get("accepted")),
+                "hss_seconds": 0.0,
+                "geofence_penalized": False,
+                "autonomous_ratio": 1.0,
+            }
 
         summary = {
             "mission_mode": cfg.mission_mode,
@@ -1222,10 +1324,10 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 "hss_seconds": t1_sb["hss_seconds"],
                 "geofence_penalized": t1_sb["geofence_penalized"],
                 "autonomous_ratio": t1_sb["autonomous_ratio"],
-                "min_hss_clearance_m": round(min_hss_clearance, 2),
+                "min_hss_clearance_m": round(min_hss_clearance, 2) if math.isfinite(min_hss_clearance) else None,
             },
         }
-        publish_gcs_state("COMPLETED", "MissionComplete", None, None, rec_active=False)
+        publish_gcs_state("COMPLETED", "MissionComplete", None, None, rec_active=False, force=True)
         print(json.dumps(summary, indent=2), flush=True)
 
         if cfg.demo_mode and not stop_requested:

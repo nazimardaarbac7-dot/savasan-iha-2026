@@ -243,3 +243,57 @@ def test_kamikaze_and_landing_min_alt_exemptions() -> None:
     sb2 = client.get("/api/scoreboard").json()
     t1_after = next(t for t in sb2["teams"] if t["takim_numarasi"] == 1)
     assert t1_after["geofence_penalized"] is True
+
+
+def test_month_rollover_lockon_and_takeoff_landing_scoring() -> None:
+    from src.common.server_client import CompetitionServerClient
+
+    # 1. Month rollover: Jan 31 23:59:58 -> Feb 1 00:00:02.2 (4.2s lock-on across month boundary!)
+    clock = FakeClock()
+    clock.now = datetime(2026, 1, 31, 23, 59, 58, tzinfo=timezone.utc)
+    client = TestClient(create_app(clock_fn=clock))
+    client.post("/api/giris", json={"kadi": "takim1", "sifre": "sifre1"})
+
+    t_start = datetime_to_server_time(clock()).model_dump()
+    clock.advance(4.2)  # now Feb 1 00:00:02.200
+    t_end = datetime_to_server_time(clock()).model_dump()
+    res = client.post(
+        "/api/kilitlenme_bilgisi",
+        json={
+            "kilitlenmeBaslangicZamani": t_start,
+            "kilitlenmeBitisZamani": t_end,
+            "otonom_kilitlenme": 1,
+            "kilitlenilen_takim_numarasi": 2,
+        },
+    ).json()
+    assert res["accepted"] is True and res["duration_ms"] >= 4000
+
+    # 2. Server client clock offset stays sane across day rollover
+    sc = CompetitionServerClient(base_url="http://127.0.0.1:8000")
+    try:
+        now_utc = datetime.now(timezone.utc)
+        near = now_utc + timedelta(seconds=2)
+        sc._update_clock_offset(datetime_to_server_time(near).model_dump())
+        assert abs(sc._clock_offset.total_seconds()) < 5.0
+    finally:
+        sc.close()
+
+    # 3. Autonomous runway takeoff (+50) and autonomous landing (+100) scoring
+    clock2 = FakeClock()
+    c2 = TestClient(create_app(clock_fn=clock2))
+    c2.post("/api/giris", json={"kadi": "takim1", "sifre": "sifre1"})
+    # On ground -> climb autonomously >= 30m -> +50
+    c2.post("/api/telemetri_gonder", json=_telemetry_packet(1, 37.9776, 41.8417, 0.5, clock2, auto=1))
+    clock2.advance(5.0)
+    c2.post("/api/telemetri_gonder", json=_telemetry_packet(1, 37.9778, 41.8417, 45.0, clock2, auto=1))
+    # Return to runway and hold low speed on ground >= 1.5s -> +100
+    for _ in range(3):
+        clock2.advance(1.0)
+        pkt = _telemetry_packet(1, 37.9776, 41.8417, 0.8, clock2, auto=1)
+        pkt["iha_hiz"] = 2.0
+        c2.post("/api/telemetri_gonder", json=pkt)
+    sb = c2.get("/api/scoreboard").json()
+    t1 = next(t for t in sb["teams"] if t["takim_numarasi"] == 1)
+    assert t1["takeoff_scored"] is True
+    assert t1["landing_scored"] is True
+    assert t1["positive_points"] == 150.0

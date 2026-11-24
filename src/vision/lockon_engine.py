@@ -102,6 +102,10 @@ class LockOnEngine:
         self._clear_active()
         self.last_locked_team_id = None
 
+    def rollback_last_lock(self, previous_team_id: Optional[int]) -> None:
+        """Restore last_locked_team_id if the server rejected or failed to acknowledge a lock claim."""
+        self.last_locked_team_id = previous_team_id
+
     def update(
         self,
         target: Optional[TrackedTarget],

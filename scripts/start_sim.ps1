@@ -6,21 +6,38 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$env:WSL_UTF8 = "1"
+$repoRoot = Split-Path -Parent $PSScriptRoot
 $headlessVal = if ($Headless) { "1" } else { "0" }
 
-$cmd = "cd /mnt/c/savasan_iha && export SIM_HEADLESS=$headlessVal RIVAL_COUNT=$Rivals && "
-$cmd += "COMPOSE_FILES='-f docker/docker-compose.yml'; "
-$cmd += "if nvidia-smi -L >/dev/null 2>&1 && docker info --format '{{.Runtimes}}' | grep -qi nvidia; then "
-$cmd += "COMPOSE_FILES='-f docker/docker-compose.yml -f docker/docker-compose.nvidia.yml'; echo 'NVIDIA GPU hardware acceleration enabled.'; fi; "
-if ($Build) {
-    $cmd += "docker compose `$COMPOSE_FILES build && "
+$composeArgs = @("-f", "docker/docker-compose.yml")
+$hasNvidia = $false
+try {
+    & nvidia-smi -L *> $null
+    if ($LASTEXITCODE -eq 0) { $hasNvidia = $true }
+} catch {}
+
+if ($hasNvidia -and (Test-Path (Join-Path $repoRoot "docker\docker-compose.wsl-nvidia.yml"))) {
+    $composeArgs += @("-f", "docker/docker-compose.wsl-nvidia.yml")
+    Write-Host "NVIDIA GPU hardware acceleration (WSL2 D3D12 + CUDA) enabled."
 }
-$cmd += "docker compose `$COMPOSE_FILES up -d --force-recreate"
+
+$env:SIM_HEADLESS = $headlessVal
+$env:RIVAL_COUNT = "$Rivals"
 
 Write-Host "Starting TEKNOFEST Savasan IHA simulation stack (SIM_HEADLESS=$headlessVal, RIVAL_COUNT=$Rivals)..."
-wsl -d Ubuntu-24.04 -- bash -lc $cmd
-if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
+Push-Location $repoRoot
+try {
+    if ($Build) {
+        & docker compose @composeArgs build
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    & docker compose @composeArgs up -d --force-recreate
+    if ($LASTEXITCODE -ne 0 -and $hasNvidia) {
+        Write-Warning "NVIDIA compose override failed; retrying with CPU/Software GL..."
+        & docker compose -f docker/docker-compose.yml up -d --force-recreate
+    }
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} finally {
+    Pop-Location
 }
 Write-Host "Stack started. Web YKI: http://127.0.0.1:8080 | Mock server: http://localhost:8000/api/scoreboard | Stop: .\scripts\stop_sim.ps1"

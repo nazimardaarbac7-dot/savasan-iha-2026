@@ -11,7 +11,6 @@ from src.common.geo import (
     point_in_polygon_xy,
     polygon_centroid_xy,
     segment_intersects_circle_2d,
-    wrap_angle_rad,
 )
 
 
@@ -140,7 +139,7 @@ def compute_dubins_path(
     total_len = sum(seg_lengths)
     points: List[Tuple[float, float]] = [(sx, sy)]
     cx, cy, cyaw = sx, sy, syaw
-    for seg_type, seg_len in zip(best_mode, seg_lengths):
+    for seg_type, seg_len in zip(best_mode, seg_lengths, strict=True):
         if seg_len <= 1e-3:
             continue
         n_steps = max(1, int(math.ceil(seg_len / step_m)))

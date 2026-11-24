@@ -10,7 +10,7 @@ import numpy as np
 from src.common.geo import Origin
 from src.flight_core.mavlink_client import PlaneState
 from src.guidance.apn_guidance import HssAndFenceSafetyFilter
-from src.vision.detector import Detection, GazeboAirTargetDetector, HybridDetector
+from src.vision.detector import GazeboAirTargetDetector, HybridDetector
 from src.vision.ibvs import IBVSController
 from src.vision.kamikaze import KamikazeMissionController, QrKamikazeReader
 from src.vision.lockon_engine import LockOnEngine, av_rect, is_valid_lock_frame
@@ -137,6 +137,10 @@ def test_lockon_engine_rules_4s_200ms_gap_av_and_5pct_size() -> None:
     st_rst = engine.update(None, (480, 640), 21.30, srv_time, target_team_id=3)
     assert st_rst.active is False
 
+    # Rollback restores previous blacklist if server rejected/dropped lock claim
+    engine.rollback_last_lock(None)
+    assert engine.last_locked_team_id is None
+
     # Check draw_lockon_box writes strict #FF0000 (BGR 0,0,255)
     img = np.zeros((480, 640, 3), dtype=np.uint8)
     LockOnEngine.draw_lockon_box(img, (290, 210, 336, 236))
@@ -160,6 +164,14 @@ def test_ibvs_servoing_directions_and_size_control() -> None:
     huge_center = TrackedTarget(1, 274, 215, 366, 265, 0.95, 10, 10, 0, 0.0, 0.0, "uav")
     cmd2 = ibvs.compute_command(huge_center, (480, 640), own_state, own_enu, [], safety, rival_speed_mps=13.5, dt_s=0.1)
     assert cmd2.desired_airspeed_mps < 13.5
+
+    # Switching to a new track_id must reset derivative memory (no kick from previous track's ex)
+    ibvs.reset()
+    left_t1 = TrackedTarget(10, 40, 220, 80, 250, 0.9, 5, 5, 0, 0.0, 0.0, "uav")
+    ibvs.compute_command(left_t1, (480, 640), own_state, own_enu, [], safety, dt_s=0.05)
+    center_t2 = TrackedTarget(11, 300, 220, 340, 250, 0.9, 5, 5, 0, 0.0, 0.0, "uav")
+    cmd_switch = ibvs.compute_command(center_t2, (480, 640), own_state, own_enu, [], safety, dt_s=0.05)
+    assert abs((cmd_switch.desired_heading_deg - 90.0 + 180.0) % 360.0 - 180.0) < 2.0
 
 
 def test_kamikaze_qr_reader_angled_perspective_and_state_machine() -> None:
@@ -272,8 +284,13 @@ def test_magenta_detection_and_hardware_accelerator_probe(tmp_path: Path) -> Non
     frame = _make_sky_ground_frame()
     # Vivid magenta livery (rival_zephyr_3 -> BGR around 195, 30, 230)
     cv2.rectangle(frame, (180, 140), (222, 156), (195, 30, 230), thickness=-1)
+    # Vivid orange livery (rival_zephyr_4 -> RGB 0.96,0.36,0.08 -> BGR 20, 92, 245) must NOT be misclassified as crimson!
+    cv2.rectangle(frame, (360, 140), (402, 156), (20, 92, 245), thickness=-1)
     dets = GazeboAirTargetDetector().detect(frame)
-    assert any(d.label == "uav_magenta" for d in dets)
+    labels = {d.label for d in dets}
+    assert "uav_magenta" in labels
+    assert "uav_orange" in labels
+    assert "uav_crimson" not in labels
 
     hw = detect_hardware_accelerators()
     assert "nvidia_gpu" in hw and "openvino" in hw and "preferred_backend" in hw

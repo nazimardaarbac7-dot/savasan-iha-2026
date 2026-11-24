@@ -176,10 +176,15 @@ def test_gcs_snapshot_priority_and_commands(tmp_path: Path) -> None:
     written = json.loads((art_dir / "gcs_command.json").read_text(encoding="utf-8"))
     assert written["command"] == "KAMIKAZE"
 
-    # Toggle HSS zone 1 off -> active count drops to 1
+    # Toggle HSS zone 1 off -> active count drops to 1, AND zone 1 stays visible (inactive) in /api/state so it can be re-enabled!
     hss_resp = client_live.post("/api/command/hss", json={"zone_id": 1, "active": False})
     assert hss_resp.status_code == 200
     assert hss_resp.json()["server"]["active_count"] == 1
+    st_after_off = client_live.get("/api/state").json()
+    z_map = {int(z["id"]): z["active"] for z in st_after_off["hss_zones"]}
+    assert z_map == {1: False, 2: True}
+    hss_re_on = client_live.post("/api/command/hss", json={"zone_id": 1, "active": True})
+    assert hss_re_on.status_code == 200 and hss_re_on.json()["server"]["active_count"] == 2
 
     # Reset match resets mock scoreboard
     rst = client_live.post("/api/command/reset")
@@ -299,3 +304,17 @@ def test_process_manager_native_windows_nvidia_detection(tmp_path: Path, monkeyp
         "-f",
         "docker/docker-compose.nvidia.yml",
     ]
+
+    # Windows without WSL distro auto-switches GUI request to effective SIM_HEADLESS=1
+    mgr.is_windows = True
+    seen_env = {}
+
+    def _capture_compose(args, cwd=None, extra_env=None, timeout_s=45.0):
+        if extra_env:
+            seen_env.update(extra_env)
+        return _CommandResult(ok=True, returncode=0, stdout="started", stderr="")
+
+    monkeypatch.setattr(mgr, "_run_native_docker", _capture_compose)
+    res_start = mgr.start_sim(headless=False, rival_count=2)
+    assert res_start["headless"] is True
+    assert seen_env.get("SIM_HEADLESS") == "1"

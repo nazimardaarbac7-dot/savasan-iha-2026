@@ -307,18 +307,25 @@ class APNGuidance:
         self.pursuit_max_speed_mps = pursuit_max_speed_mps
         self.pursuit_min_speed_mps = pursuit_min_speed_mps
         self._prev_vel: Dict[int, Tuple[float, Tuple[float, float, float]]] = {}
+        self._last_accel: Dict[int, Tuple[float, float, float]] = {}
 
     def _estimate_target_accel(
         self, target: RivalTrack, now_s: float
     ) -> Tuple[float, float, float]:
         cur_v = (target.vx_e, target.vy_n, target.vz_u)
         prev = self._prev_vel.get(target.team_id)
-        self._prev_vel[target.team_id] = (now_s, cur_v)
         if prev is None:
+            self._prev_vel[target.team_id] = (now_s, cur_v)
+            self._last_accel[target.team_id] = (0.0, 0.0, 0.0)
             return (0.0, 0.0, 0.0)
         prev_t, prev_v = prev
         dt = now_s - prev_t
-        if dt < 0.08 or dt > 2.5:
+        if dt < 0.12:
+            # Hold latest smoothed acceleration across high-rate (20 Hz) ticks without overwriting baseline
+            return self._last_accel.get(target.team_id, (0.0, 0.0, 0.0))
+        self._prev_vel[target.team_id] = (now_s, cur_v)
+        if dt > 2.5:
+            self._last_accel[target.team_id] = (0.0, 0.0, 0.0)
             return (0.0, 0.0, 0.0)
         ax = (cur_v[0] - prev_v[0]) / dt
         ay = (cur_v[1] - prev_v[1]) / dt
@@ -327,7 +334,14 @@ class APNGuidance:
         if mag > 8.0:
             scale = 8.0 / mag
             ax, ay, az = ax * scale, ay * scale, az * scale
-        return (ax, ay, az)
+        old = self._last_accel.get(target.team_id, (0.0, 0.0, 0.0))
+        smoothed = (
+            0.65 * ax + 0.35 * old[0],
+            0.65 * ay + 0.35 * old[1],
+            0.65 * az + 0.35 * old[2],
+        )
+        self._last_accel[target.team_id] = smoothed
+        return smoothed
 
     def compute_pursuit(
         self,

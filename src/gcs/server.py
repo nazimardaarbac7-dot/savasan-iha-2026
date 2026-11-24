@@ -339,10 +339,10 @@ def create_app(
                 connected = True
                 state_cache["last_error"] = None
 
-            if isinstance(hss_resp, httpx.Response) and hss_resp.status_code == 200:
-                hss_zones = hss_resp.json().get("hss_koordinat_bilgileri", hss_zones)
-            elif scoreboard.get("hss_zones"):
+            if scoreboard.get("hss_zones"):
                 hss_zones = scoreboard["hss_zones"]
+            elif isinstance(hss_resp, httpx.Response) and hss_resp.status_code == 200:
+                hss_zones = hss_resp.json().get("hss_koordinat_bilgileri", hss_zones)
 
             if isinstance(qr_resp, httpx.Response) and qr_resp.status_code == 200:
                 qr_data = qr_resp.json()

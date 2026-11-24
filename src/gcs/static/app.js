@@ -101,8 +101,10 @@ function updateStaticArenaLayers(state) {
 
   const zones = state.hss_zones || [];
   latestHssZones = zones;
+  const seenHssIds = new Set();
   zones.forEach((z) => {
     const zid = String(z.id);
+    seenHssIds.add(zid);
     const active = z.active !== false;
     const style = {
       color: active ? "#ef4444" : "#64748b",
@@ -111,13 +113,23 @@ function updateStaticArenaLayers(state) {
       fillColor: active ? "#ef4444" : "#64748b",
       fillOpacity: active ? 0.24 : 0.06,
     };
+    const tip = `HSS #${zid} (r=${z.hssYaricap}m) ${active ? "AKTİF" : "PASİF"}`;
     if (!hssLayers[zid]) {
       hssLayers[zid] = L.circle([z.hssEnlem, z.hssBoylam], { radius: Number(z.hssYaricap), ...style })
-        .bindTooltip(`HSS #${zid} (r=${z.hssYaricap}m)`).addTo(map);
+        .bindTooltip(tip).addTo(map);
     } else {
       hssLayers[zid].setLatLng([z.hssEnlem, z.hssBoylam]);
       hssLayers[zid].setRadius(Number(z.hssYaricap));
       hssLayers[zid].setStyle(style);
+      if (typeof hssLayers[zid].setTooltipContent === "function") {
+        hssLayers[zid].setTooltipContent(tip);
+      }
+    }
+  });
+  Object.keys(hssLayers).forEach((zid) => {
+    if (!seenHssIds.has(zid)) {
+      map.removeLayer(hssLayers[zid]);
+      delete hssLayers[zid];
     }
   });
 }

@@ -188,6 +188,16 @@ def test_multi_target_particle_tracker_performance_and_pruning() -> None:
     avg_ms = ((time.perf_counter() - t_start) / 20.0) * 1000.0
     assert avg_ms < 20.0, f"10-UAV x 400-particle 20 Hz step too slow: {avg_ms:.2f} ms"
 
-    # Stale targets pruned automatically after stale_timeout_s
+    # Stale targets pruned automatically after 3 missed 1 Hz ingests (no 8s ghost targets)
+    tracker_ghost = MultiTargetParticleTracker(origin=ORIGIN, num_particles=200, seed=5)
+    tracker_ghost.ingest_server_tracks([_make_track(3, 100.0, 100.0, 90.0, 0.0, 14.0, 0.0)], now_s=0.0)
+    tracker_ghost.ingest_server_tracks([], now_s=1.0)
+    tracker_ghost.ingest_server_tracks([], now_s=2.0)
+    assert len(tracker_ghost.predict_all(now_s=2.5)) == 1  # tolerates brief 1-2s dropout
+    tracker_ghost.ingest_server_tracks([], now_s=3.0)
+    assert tracker_ghost.predict_all(now_s=3.1) == []
+    assert tracker_ghost.active_team_ids == []
+
+    # Stale targets also pruned by time even without ingests
     assert tracker.predict_all(now_s=20.0) == []
     assert tracker.active_team_ids == []

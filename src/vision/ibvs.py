@@ -37,9 +37,11 @@ class IBVSController:
         self.max_speed_mps = max_speed_mps
         self.min_speed_mps = min_speed_mps
         self._prev_ex: Optional[float] = None
+        self._prev_track_id: Optional[int] = None
 
     def reset(self) -> None:
         self._prev_ex = None
+        self._prev_track_id = None
 
     def compute_command(
         self,
@@ -60,6 +62,10 @@ class IBVSController:
         ex = _clamp((target.cx - half_w) / half_w, -1.0, 1.0)
         ey = _clamp((target.cy - half_h) / half_h, -1.0, 1.0)
         size_ratio = max(target.w / max(1, width), target.h / max(1, height))
+
+        if self._prev_track_id != target.track_id:
+            self._prev_ex = None
+            self._prev_track_id = target.track_id
 
         dex = 0.0 if self._prev_ex is None else (ex - self._prev_ex) / max(0.03, dt_s)
         self._prev_ex = ex

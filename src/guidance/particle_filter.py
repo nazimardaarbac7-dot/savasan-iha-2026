@@ -356,16 +356,19 @@ class MultiTargetParticleTracker:
         self,
         origin: Optional[Origin] = None,
         num_particles: int = 400,
-        stale_timeout_s: float = 8.0,
+        stale_timeout_s: float = 3.2,
         max_extrapolate_s: float = 2.5,
+        max_missed_ingests: int = 3,
         seed: Optional[int] = None,
     ) -> None:
         self.origin = origin
         self.num_particles = int(num_particles)
         self.stale_timeout_s = float(stale_timeout_s)
         self.max_extrapolate_s = float(max_extrapolate_s)
+        self.max_missed_ingests = max(1, int(max_missed_ingests))
         self._base_seed = seed
         self._filters: Dict[int, FixedWingParticleFilter] = {}
+        self._missed_ingests: Dict[int, int] = {}
 
     @property
     def active_team_ids(self) -> List[int]:
@@ -376,12 +379,16 @@ class MultiTargetParticleTracker:
 
     def reset(self) -> None:
         self._filters.clear()
+        self._missed_ingests.clear()
 
     def ingest_server_tracks(self, tracks: Sequence[RivalTrack], now_s: Optional[float] = None) -> None:
         """Assimilate a fresh 1 Hz batch of parsed RivalTracks from the judge server."""
         t_now = time.monotonic() if now_s is None else float(now_s)
+        seen_tids = set()
         for tr in tracks:
             tid = int(tr.team_id)
+            seen_tids.add(tid)
+            self._missed_ingests[tid] = 0
             flt = self._filters.get(tid)
             if flt is None:
                 flt_seed = None if self._base_seed is None else (self._base_seed + tid * 997)
@@ -397,12 +404,19 @@ class MultiTargetParticleTracker:
                 if meas_t > flt.last_measurement_time_s + 1e-4:
                     flt.update(tr, now_s=meas_t)
 
-        # Prune stale rivals that stopped reporting telemetry
-        stale_ids = [
-            tid for tid, flt in self._filters.items() if (t_now - flt.last_measurement_time_s) > self.stale_timeout_s
-        ]
+        # Prune rivals that landed/dropped off server telemetry (no lingering ghost targets)
+        stale_ids: List[int] = []
+        for tid, flt in self._filters.items():
+            if tid not in seen_tids:
+                self._missed_ingests[tid] = self._missed_ingests.get(tid, 0) + 1
+            if (
+                (t_now - flt.last_measurement_time_s) > self.stale_timeout_s
+                or self._missed_ingests.get(tid, 0) >= self.max_missed_ingests
+            ):
+                stale_ids.append(tid)
         for tid in stale_ids:
             del self._filters[tid]
+            self._missed_ingests.pop(tid, None)
 
     def predict_all(self, now_s: Optional[float] = None) -> List[RivalTrack]:
         """Return smooth 20 Hz kinematically predicted RivalTracks for all active rivals."""
@@ -412,4 +426,5 @@ class MultiTargetParticleTracker:
         ]
         for tid in stale_ids:
             del self._filters[tid]
+            self._missed_ingests.pop(tid, None)
         return [self._filters[tid].predict_to(t_now) for tid in sorted(self._filters.keys())]

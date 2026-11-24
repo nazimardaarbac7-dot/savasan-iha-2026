@@ -125,6 +125,17 @@ def test_apn_guidance_stern_conversion_and_speed_management() -> None:
     cmd_close = apn.compute_pursuit(own_state, own_enu, close_target, [], safety, now_s=2.0)
     assert cmd_close.desired_airspeed_mps <= close_target.speed_mps
 
+    # At 20 Hz (0.05s step), APN target-acceleration estimator must remain non-zero for turning targets
+    apn20 = APNGuidance()
+    nonzero_cnt = 0
+    for k in range(30):
+        t = 10.0 + 0.05 * k
+        tr = _make_track(2, 50.0, 100.0, 90.0, heading_deg=(30.0 * k * 0.05) % 360.0, speed_mps=16.0)
+        acc = apn20._estimate_target_accel(tr, t)
+        if math.sqrt(acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2) > 1.0:
+            nonzero_cnt += 1
+    assert nonzero_cnt >= 20, f"Expected non-zero 20 Hz APN target accel, got {nonzero_cnt}/30"
+
 
 def test_safety_filter_hss_and_geofence_deflection() -> None:
     safety = HssAndFenceSafetyFilter(origin=ARENA_ORIGIN, polygon_xy=ARENA_POLYGON, hss_margin_m=40.0)
@@ -208,6 +219,14 @@ def test_tail_threat_detector_and_evasion_planner() -> None:
     # Exceeding max_duration enters cooldown and releases
     released = detector.assess(own_enu, own_heading_deg=0.0, tracks=[widening_attacker], now=19.0)
     assert released.is_threat is False
+
+    # Moving attacker outside ownship's rear cone (ahead/abeam) must exit evasion cleanly
+    detector.reset()
+    t_enter = detector.assess(own_enu, own_heading_deg=0.0, tracks=[tail_attacker], now=30.0)
+    assert t_enter.is_threat is True
+    ahead_attacker = _make_track(3, 60.0, 60.0, 95.0, heading_deg=225.0)
+    t_exit = detector.assess(own_enu, own_heading_deg=0.0, tracks=[ahead_attacker], now=31.0)
+    assert t_exit.is_threat is False
 
 
 def test_behavior_tree_priority_ordering() -> None:

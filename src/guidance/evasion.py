@@ -40,6 +40,7 @@ class TailThreatDetector:
         enter_nose_deg: float = 40.0,
         exit_nose_deg: float = 60.0,
         enter_tail_deg: float = 55.0,
+        exit_tail_deg: float = 85.0,
         max_alt_diff_m: float = 40.0,
         max_duration_s: float = 7.0,
         cooldown_s: float = 4.0,
@@ -49,6 +50,7 @@ class TailThreatDetector:
         self.enter_nose_deg = enter_nose_deg
         self.exit_nose_deg = exit_nose_deg
         self.enter_tail_deg = enter_tail_deg
+        self.exit_tail_deg = exit_tail_deg
         self.max_alt_diff_m = max_alt_diff_m
         self.max_duration_s = max_duration_s
         self.cooldown_s = cooldown_s
@@ -113,6 +115,7 @@ class TailThreatDetector:
                         dist_h <= self.exit_range_m
                         and abs(match.alt_agl - oz) <= self.max_alt_diff_m + 15.0
                         and m.attacker_nose_angle_deg <= self.exit_nose_deg
+                        and m.own_tail_angle_deg <= self.exit_tail_deg
                     ):
                         return ThreatAssessment(
                             True,

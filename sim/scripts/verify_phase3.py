@@ -25,7 +25,7 @@ from sensor_msgs.msg import Image
 
 from sim.scripts.rival_autopilot import RivalFleetController, load_arena_geometry
 from src.autonomy.behavior_tree import AutonomyBlackboard, MissionAutonomyTree
-from src.common.geo import Origin, enu_to_wgs84, wrap_heading_deg, wgs84_to_enu
+from src.common.geo import Origin, enu_to_wgs84, wgs84_to_enu
 from src.common.server_client import CompetitionServerClient
 from src.flight_core.dubins_avoidance import HssCircle
 from src.flight_core.mavlink_client import ArduPlaneClient, PlaneState

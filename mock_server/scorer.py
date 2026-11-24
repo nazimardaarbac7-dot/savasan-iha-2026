@@ -41,6 +41,29 @@ def server_time_to_ms(st: ServerTime) -> int:
     ) * 1000 + st.milisaniye
 
 
+def resolve_server_time_dt(st: ServerTime, ref_dt: datetime) -> datetime:
+    """Resolve a day-of-month ServerTime to the nearest UTC datetime around ref_dt (month-rollover safe)."""
+    candidates: List[datetime] = []
+    for delta_m in (-1, 0, 1):
+        y = ref_dt.year
+        m = ref_dt.month + delta_m
+        if m < 1:
+            y -= 1
+            m = 12
+        elif m > 12:
+            y += 1
+            m = 1
+        try:
+            candidates.append(
+                datetime(y, m, st.gun, st.saat, st.dakika, st.saniye, st.milisaniye * 1000, tzinfo=timezone.utc)
+            )
+        except ValueError:
+            continue
+    if not candidates:
+        return ref_dt
+    return min(candidates, key=lambda dt: abs((dt - ref_dt).total_seconds()))
+
+
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Compute great-circle horizontal distance in meters between two WGS84 points."""
     r = 6371000.0
@@ -84,8 +107,10 @@ class TeamState:
     autonomous_packets: int = 0
     last_otonom: Optional[int] = None
     manual_switches: int = 0
+    seen_on_ground: bool = False
+    low_speed_ground_s: float = 0.0
     has_reached_min_alt: bool = False
-    alt_history: Deque[Tuple[int, float]] = field(default_factory=lambda: deque(maxlen=600))
+    alt_history: Deque[Tuple[datetime, float]] = field(default_factory=lambda: deque(maxlen=600))
 
     # Scoring counters
     autonomous_lockons: int = 0
@@ -202,15 +227,43 @@ class MatchScorer:
         team.last_otonom = tel.iha_otonom
 
         # Record altitude history for kamikaze >=100m dive start verification
-        team.alt_history.append((now_ms, tel.iha_irtifa))
+        team.alt_history.append((now_dt, tel.iha_irtifa))
 
         geofence = self.config.get("geofence", {})
         min_alt = float(geofence.get("min_alt_m", 30.0))
         max_alt = float(geofence.get("max_alt_m", 250.0))
         polygon = geofence.get("polygon", [])
+        origin_cfg = self.config.get("origin", {})
+        dist_to_origin = (
+            haversine_m(tel.iha_enlem, tel.iha_boylam, float(origin_cfg["lat"]), float(origin_cfg["lon"]))
+            if "lat" in origin_cfg and "lon" in origin_cfg
+            else float("inf")
+        )
+
+        if not team.has_reached_min_alt and tel.iha_irtifa <= 5.0:
+            team.seen_on_ground = True
 
         if tel.iha_irtifa >= min_alt:
+            if not team.has_reached_min_alt and team.seen_on_ground and tel.iha_otonom == 1 and not team.takeoff_scored:
+                team.takeoff_scored = True
+                team.events.append({"type": "autonomous_takeoff", "pts": 50})
             team.has_reached_min_alt = True
+
+        # Score autonomous runway landing (+100) after an airborne sortie
+        if (
+            team.has_reached_min_alt
+            and not team.landing_scored
+            and tel.iha_otonom == 1
+            and dist_to_origin <= 250.0
+            and tel.iha_irtifa <= 3.5
+            and tel.iha_hiz <= 6.0
+        ):
+            team.low_speed_ground_s += dt_s
+            if team.low_speed_ground_s >= 1.5:
+                team.landing_scored = True
+                team.events.append({"type": "autonomous_landing", "pts": 100})
+        else:
+            team.low_speed_ground_s = 0.0
 
         # Check active HSS cylinders (-5 pts per full second inside; >30s -> land order)
         in_hss = False
@@ -234,20 +287,15 @@ class MatchScorer:
         # Check 3D geofence (horizontal polygon always; min_alt exempts declared Kamikaze dive & landing corridor)
         horiz_ok = point_in_polygon(tel.iha_enlem, tel.iha_boylam, polygon)
         qr_cfg = self.config.get("qr_target", {})
-        origin_cfg = self.config.get("origin", {})
         dist_to_qr = (
             haversine_m(tel.iha_enlem, tel.iha_boylam, float(qr_cfg["qrEnlem"]), float(qr_cfg["qrBoylam"]))
             if "qrEnlem" in qr_cfg and "qrBoylam" in qr_cfg
             else float("inf")
         )
-        dist_to_origin = (
-            haversine_m(tel.iha_enlem, tel.iha_boylam, float(origin_cfg["lat"]), float(origin_cfg["lon"]))
-            if "lat" in origin_cfg and "lon" in origin_cfg
-            else float("inf")
-        )
         recent_high_dive = any(
-            (0 <= (now_ms - ts_ms) <= 30_000) and alt >= float(qr_cfg.get("min_dive_start_alt_agl_m", 100.0))
-            for ts_ms, alt in team.alt_history
+            (0.0 <= (now_dt - ts_dt).total_seconds() <= 30.0)
+            and alt >= float(qr_cfg.get("min_dive_start_alt_agl_m", 100.0))
+            for ts_dt, alt in team.alt_history
         )
         in_kamikaze_dive = dist_to_qr <= 220.0 and recent_high_dive
         in_landing_corridor = dist_to_origin <= 500.0 and (
@@ -280,9 +328,10 @@ class MatchScorer:
         # Build competitor broadcast list
         competitors: List[CompetitorTelemetry] = []
         for other_id, other in sorted(self.teams.items()):
-            if other_id == tel.takim_numarasi or other.last_telemetry is None or other.last_rx_ms is None:
+            if other_id == tel.takim_numarasi or other.last_telemetry is None or other.last_rx_dt is None:
                 continue
             ot = other.last_telemetry
+            lag_ms = max(0, int(round((now_dt - other.last_rx_dt).total_seconds() * 1000.0)))
             competitors.append(
                 CompetitorTelemetry(
                     takim_numarasi=other_id,
@@ -293,7 +342,7 @@ class MatchScorer:
                     iha_yonelme=ot.iha_yonelme,
                     iha_yatis=ot.iha_yatis,
                     iha_hizi=ot.iha_hiz,
-                    zaman_farki=max(0, int(now_ms - other.last_rx_ms)),
+                    zaman_farki=lag_ms,
                 )
             )
         return now_st, competitors
@@ -301,15 +350,11 @@ class MatchScorer:
     def process_lockon(self, team_id: int, payload: LockOnPayload) -> Dict[str, object]:
         """Validate lock-on packet against TEKNOFEST 4s duration, 2s deadline, and repeat lock."""
         team = self._ensure_team(team_id)
-        now_ms = server_time_to_ms(self.server_time())
-        start_ms = server_time_to_ms(payload.kilitlenmeBaslangicZamani)
-        end_ms = server_time_to_ms(payload.kilitlenmeBitisZamani)
-        if end_ms < start_ms:
-            end_ms += 86_400_000
-        duration_ms = end_ms - start_ms
-        delay_ms = now_ms - end_ms
-        if delay_ms < -86_000_000:
-            delay_ms += 86_400_000
+        now_dt = self.clock_fn()
+        end_dt = resolve_server_time_dt(payload.kilitlenmeBitisZamani, now_dt)
+        start_dt = resolve_server_time_dt(payload.kilitlenmeBaslangicZamani, end_dt)
+        duration_ms = int(round((end_dt - start_dt).total_seconds() * 1000.0))
+        delay_ms = int(round((now_dt - end_dt).total_seconds() * 1000.0))
 
         target_id = payload.kilitlenilen_takim_numarasi
         reasons: List[str] = []
@@ -345,14 +390,10 @@ class MatchScorer:
         expected_secret = qr_cfg.get("secret_text", "")
         min_dive_alt = float(qr_cfg.get("min_dive_start_alt_agl_m", 100.0))
 
-        now_ms = server_time_to_ms(self.server_time())
-        start_ms = server_time_to_ms(payload.kamikazeBaslangicZamani)
-        end_ms = server_time_to_ms(payload.kamikazeBitisZamani)
-        if end_ms < start_ms:
-            end_ms += 86_400_000
-        delay_ms = now_ms - end_ms
-        if delay_ms < -86_000_000:
-            delay_ms += 86_400_000
+        now_dt = self.clock_fn()
+        end_dt = resolve_server_time_dt(payload.kamikazeBitisZamani, now_dt)
+        start_dt = resolve_server_time_dt(payload.kamikazeBaslangicZamani, end_dt)
+        delay_ms = int(round((now_dt - end_dt).total_seconds() * 1000.0))
 
         reasons: List[str] = []
         if team.kamikaze_done:
@@ -362,10 +403,10 @@ class MatchScorer:
         if delay_ms > 2500:
             reasons.append(f"packet_late:{delay_ms}ms")
 
-        # Verify UAV started dive from >= 100m AGL (check telemetry near/before start_ms)
+        # Verify UAV started dive from >= 100m AGL (check telemetry near/before start_dt)
         window_alts = [
-            alt for ts_ms, alt in team.alt_history
-            if abs(ts_ms - start_ms) <= 10_000 or ts_ms <= start_ms
+            alt for ts_dt, alt in team.alt_history
+            if abs((ts_dt - start_dt).total_seconds()) <= 10.0 or ts_dt <= start_dt
         ]
         max_dive_alt = max(window_alts) if window_alts else (team.last_telemetry.iha_irtifa if team.last_telemetry else 0.0)
         if max_dive_alt < min_dive_alt:
@@ -394,6 +435,8 @@ class MatchScorer:
                 "autonomous_lockons": t.autonomous_lockons,
                 "manual_lockons": t.manual_lockons,
                 "kamikaze_done": t.kamikaze_done,
+                "takeoff_scored": t.takeoff_scored,
+                "landing_scored": t.landing_scored,
                 "hss_seconds": round(t.hss_seconds, 2),
                 "manual_switches": t.manual_switches,
                 "geofence_penalized": t.geofence_penalized,

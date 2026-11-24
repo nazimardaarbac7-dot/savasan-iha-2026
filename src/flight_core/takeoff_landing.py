@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from pymavlink import mavutil
 
@@ -91,7 +91,8 @@ def build_patrol_mission(
     cur_xy = start_enu
     cur_yaw = heading_deg_to_enu_yaw_rad(start_heading_deg)
     seq = 1
-    for goal_xy in patrol_waypoints_enu:
+    loop_start_seq = 1
+    for wp_idx, goal_xy in enumerate(patrol_waypoints_enu):
         path = plan_hss_free_path(
             cur_xy,
             cur_yaw,
@@ -107,10 +108,33 @@ def build_patrol_mission(
                 _enu_wp(seq, mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, wx, wy, cruise_alt_m, origin, param2=25.0)
             )
             seq += 1
+        if wp_idx == 0:
+            # Subsequent laps jump directly to the first patrol box corner, NOT the initial takeoff transit!
+            loop_start_seq = max(1, seq - 1)
         cur_yaw = math.atan2(goal_xy[1] - cur_xy[1], goal_xy[0] - cur_xy[0])
         cur_xy = goal_xy
 
-    # Loop back to first mission waypoint cleanly
+    # Plan HSS-free closing leg from last patrol corner back to patrol_waypoints_enu[0]
+    if len(patrol_waypoints_enu) > 1:
+        closing = plan_hss_free_path(
+            cur_xy,
+            cur_yaw,
+            patrol_waypoints_enu[0],
+            hss_circles=hss_circles,
+            polygon_xy=polygon_xy,
+            turn_radius_m=55.0,
+            safety_margin_m=30.0,
+            step_m=45.0,
+        )
+        for wx, wy in closing.waypoints_xy[1:-1]:
+            if math.hypot(wx - patrol_waypoints_enu[0][0], wy - patrol_waypoints_enu[0][1]) < 30.0:
+                continue
+            items.append(
+                _enu_wp(seq, mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, wx, wy, cruise_alt_m, origin, param2=25.0)
+            )
+            seq += 1
+
+    # Loop cleanly back to the first patrol box waypoint (skipping initial transit leg)
     items.append(
         MissionWaypoint(
             seq=seq,
@@ -118,7 +142,7 @@ def build_patrol_mission(
             lat=0.0,
             lon=0.0,
             alt_m=0.0,
-            param1=1.0,
+            param1=float(loop_start_seq),
             param2=-1.0,
             frame=mavutil.mavlink.MAV_FRAME_MISSION,
         )
@@ -249,6 +273,7 @@ def execute_autonomous_takeoff(
     target_alt_m: float = 80.0,
     runway_heading_deg: float = 0.0,
     timeout_s: float = 90.0,
+    stop_fn: Optional[Callable[[], bool]] = None,
 ) -> PlaneState:
     """Upload takeoff mission, arm, enter AUTO, and climb until target altitude is reached."""
     mission = build_takeoff_mission(origin, runway_heading_deg=runway_heading_deg, target_alt_m=target_alt_m)
@@ -262,10 +287,12 @@ def execute_autonomous_takeoff(
     deadline = time.monotonic() + timeout_s
     min_required_alt = target_alt_m * 0.80
     while time.monotonic() < deadline:
+        if stop_fn is not None and stop_fn():
+            return client.get_state()
         st = client.get_state()
         if st.alt_agl >= min_required_alt and st.airspeed >= 11.0:
             return st
-        time.sleep(0.5)
+        time.sleep(0.25)
 
     last = client.get_state()
     raise TimeoutError(

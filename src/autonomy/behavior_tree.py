@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import math
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence as TypingSequence, Tuple
 
 from src.common.geo import Origin
 from src.flight_core.dubins_avoidance import HssCircle
@@ -36,7 +36,7 @@ class BTNode:
 class Selector(BTNode):
     """Tries child branches in priority order until one returns SUCCESS or RUNNING."""
 
-    def __init__(self, name: str, children: Sequence[BTNode]) -> None:
+    def __init__(self, name: str, children: TypingSequence[BTNode]) -> None:
         super().__init__(name)
         self.children = list(children)
 
@@ -51,7 +51,7 @@ class Selector(BTNode):
 class Sequence(BTNode):
     """Runs child nodes left-to-right while each succeeds."""
 
-    def __init__(self, name: str, children: Sequence[BTNode]) -> None:
+    def __init__(self, name: str, children: TypingSequence[BTNode]) -> None:
         super().__init__(name)
         self.children = list(children)
 
@@ -137,7 +137,7 @@ class MissionAutonomyTree:
     def __init__(
         self,
         origin: Origin,
-        polygon_xy: Sequence[Tuple[float, float]],
+        polygon_xy: TypingSequence[Tuple[float, float]],
         min_alt_m: float = 30.0,
         max_alt_m: float = 250.0,
         cruise_alt_m: float = 90.0,
