@@ -14,7 +14,11 @@ fi
 
 RIVAL_COUNT="${RIVAL_COUNT:-2}"
 MAX_TEAMS=$(( RIVAL_COUNT + 1 ))
-if [ "${RIVAL_COUNT}" -ge 4 ]; then
+if [ "${RIVAL_COUNT}" -ge 8 ]; then
+    WORLD_FILE="/workspace/sim/worlds/savasan_arena_9uav.sdf"
+elif [ "${RIVAL_COUNT}" -ge 6 ]; then
+    WORLD_FILE="/workspace/sim/worlds/savasan_arena_7uav.sdf"
+elif [ "${RIVAL_COUNT}" -ge 4 ]; then
     WORLD_FILE="/workspace/sim/worlds/savasan_arena_5uav.sdf"
 else
     WORLD_FILE="/workspace/sim/worlds/savasan_arena.sdf"

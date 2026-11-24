@@ -286,10 +286,13 @@ def test_magenta_detection_and_hardware_accelerator_probe(tmp_path: Path) -> Non
     cv2.rectangle(frame, (180, 140), (222, 156), (195, 30, 230), thickness=-1)
     # Vivid orange livery (rival_zephyr_4 -> RGB 0.96,0.36,0.08 -> BGR 20, 92, 245) must NOT be misclassified as crimson!
     cv2.rectangle(frame, (360, 140), (402, 156), (20, 92, 245), thickness=-1)
+    # Vivid violet livery (rival_zephyr_5 -> RGB 0.62,0.14,0.94 -> BGR 240, 36, 158)
+    cv2.rectangle(frame, (480, 140), (522, 156), (240, 36, 158), thickness=-1)
     dets = GazeboAirTargetDetector().detect(frame)
     labels = {d.label for d in dets}
     assert "uav_magenta" in labels
     assert "uav_orange" in labels
+    assert "uav_violet" in labels
     assert "uav_crimson" not in labels
 
     hw = detect_hardware_accelerators()

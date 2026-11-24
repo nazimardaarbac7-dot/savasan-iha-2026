@@ -22,6 +22,10 @@ const TEAM_COLORS = {
   3: { color: "#f59e0b", prefix: "R3" },
   4: { color: "#ec4899", prefix: "R4" },
   5: { color: "#f97316", prefix: "R5" },
+  6: { color: "#a855f7", prefix: "R6" },
+  7: { color: "#f43f5e", prefix: "R7" },
+  8: { color: "#eab308", prefix: "R8" },
+  9: { color: "#e11d48", prefix: "R9" },
 };
 
 function pad2(n) { return String(Math.floor(Number(n) || 0)).padStart(2, "0"); }

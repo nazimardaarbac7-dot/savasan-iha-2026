@@ -15,7 +15,7 @@ from typing import Any, Deque, Dict, List, Optional
 from src.vision.detector import detect_hardware_accelerators
 
 VALID_MODES = {"competition", "demo"}
-VALID_RIVAL_COUNTS = {2, 4}
+VALID_RIVAL_COUNTS = {2, 4, 6, 8}
 VALID_DETECTORS = {"auto", "hybrid", "gazebo", "openvino", "onnx", "tensorrt"}
 
 

@@ -134,7 +134,7 @@ def create_detector(mode: str, model_path: Optional[str] = None) -> BaseDetector
 
 
 def build_rival_specs(rival_count: int = 2) -> list:
-    """Build 2 or 4 non-conflicting HSS-clear ArduPlane patrol specs matching arena_config.json."""
+    """Build 2, 4, 6, or 8 vertically separated HSS-clear ArduPlane patrol specs matching arena_config.json."""
     from sim.scripts.rival_autopilot import RivalPlaneSpec
 
     specs = [
@@ -159,7 +159,7 @@ def build_rival_specs(rival_count: int = 2) -> list:
         RivalPlaneSpec(
             team_id=4,
             endpoint="tcp:127.0.0.1:5793",
-            cruise_alt_m=104.0,
+            cruise_alt_m=106.0,
             cruise_airspeed_mps=12.0,
             runway_heading_deg=346.0,
             patrol_waypoints_enu=[(-360.0, 390.0), (40.0, 390.0), (40.0, 250.0), (-360.0, 290.0)],
@@ -168,11 +168,47 @@ def build_rival_specs(rival_count: int = 2) -> list:
         RivalPlaneSpec(
             team_id=5,
             endpoint="tcp:127.0.0.1:5803",
-            cruise_alt_m=78.0,
+            cruise_alt_m=74.0,
             cruise_airspeed_mps=11.5,
             runway_heading_deg=14.0,
             patrol_waypoints_enu=[(350.0, 220.0), (460.0, -80.0), (380.0, -340.0), (350.0, -40.0)],
             trim_throttle=43.0,
+        ),
+        RivalPlaneSpec(
+            team_id=6,
+            endpoint="tcp:127.0.0.1:5813",
+            cruise_alt_m=118.0,
+            cruise_airspeed_mps=12.0,
+            runway_heading_deg=340.0,
+            patrol_waypoints_enu=[(-420.0, 120.0), (-310.0, 120.0), (-310.0, -110.0), (-420.0, -110.0)],
+            trim_throttle=44.0,
+        ),
+        RivalPlaneSpec(
+            team_id=7,
+            endpoint="tcp:127.0.0.1:5823",
+            cruise_alt_m=64.0,
+            cruise_airspeed_mps=11.5,
+            runway_heading_deg=20.0,
+            patrol_waypoints_enu=[(-80.0, -300.0), (140.0, -300.0), (140.0, -450.0), (-80.0, -450.0)],
+            trim_throttle=43.0,
+        ),
+        RivalPlaneSpec(
+            team_id=8,
+            endpoint="tcp:127.0.0.1:5833",
+            cruise_alt_m=130.0,
+            cruise_airspeed_mps=12.5,
+            runway_heading_deg=334.0,
+            patrol_waypoints_enu=[(120.0, 440.0), (440.0, 440.0), (440.0, 300.0), (120.0, 300.0)],
+            trim_throttle=45.0,
+        ),
+        RivalPlaneSpec(
+            team_id=9,
+            endpoint="tcp:127.0.0.1:5843",
+            cruise_alt_m=142.0,
+            cruise_airspeed_mps=12.5,
+            runway_heading_deg=26.0,
+            patrol_waypoints_enu=[(-430.0, 440.0), (-260.0, 440.0), (-260.0, 280.0), (-430.0, 280.0)],
+            trim_throttle=45.0,
         ),
     ]
     count = max(1, min(len(specs), int(rival_count)))
@@ -216,6 +252,8 @@ def _fallback_team_from_label(label: str) -> int:
     low = (label or "").lower()
     if "crimson" in low or "red" in low:
         return 2
+    if "violet" in low or "purple" in low:
+        return 6
     if "magenta" in low or "pink" in low:
         return 4
     if "orange" in low:
@@ -269,10 +307,11 @@ def associate_visual_target_to_rival(
         az_err_deg = abs(rel_az_deg - cam_az_deg)
         color_bias = 0.0
         if (
-            ("crimson" in low_label and r.team_id == 2)
-            or ("amber" in low_label and r.team_id == 3)
-            or ("magenta" in low_label and r.team_id == 4)
+            ("crimson" in low_label and r.team_id in (2, 9))
+            or ("amber" in low_label and r.team_id in (3, 8))
+            or ("magenta" in low_label and r.team_id in (4, 7))
             or ("orange" in low_label and r.team_id == 5)
+            or ("violet" in low_label and r.team_id == 6)
         ):
             color_bias = -6.0
 
@@ -1052,7 +1091,9 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
 
             specs = build_rival_specs(cfg.rival_count)
             fleet = RivalFleetController(specs=specs, config_path=cfg.arena_config_path)
-            r_states = fleet.launch_all(timeout_s=120.0, stagger_s=3.0)
+            launch_timeout = 155.0 if cfg.rival_count >= 6 else 120.0
+            launch_stagger = 2.5 if cfg.rival_count >= 6 else 3.0
+            r_states = fleet.launch_all(timeout_s=launch_timeout, stagger_s=launch_stagger)
             fleet.close()
             fleet = None
             print("[mission_runner] Rivals airborne:", {k: round(v.alt_agl, 1) for k, v in r_states.items()}, flush=True)
@@ -1355,7 +1396,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="TEKNOFEST 2026 Savasan IHA Autonomous Mission Runner")
     parser.add_argument("--mode", default="competition", choices=["competition", "demo"])
     parser.add_argument("--demo", action="store_true", help="Shorthand for --mode demo")
-    parser.add_argument("--rivals", type=int, default=int(os.environ.get("RIVAL_COUNT", "2")), help="Number of rival aircraft (2 or 4)")
+    parser.add_argument("--rivals", type=int, default=int(os.environ.get("RIVAL_COUNT", "2")), help="Number of rival aircraft (2, 4, 6, or 8)")
     parser.add_argument("--detector", default="auto", choices=["auto", "hybrid", "gazebo", "openvino", "onnx", "tensorrt"])
     parser.add_argument("--model-path", "--openvino-model", dest="model_path", default=None)
     parser.add_argument("--mock-url", default=os.environ.get("MOCK_SERVER_URL", "http://mock-server:8000"))

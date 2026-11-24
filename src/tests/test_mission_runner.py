@@ -86,19 +86,27 @@ def test_detector_factory_and_multi_rival_specs() -> None:
     assert create_detector("hybrid").backend_name == "gazebo_pixel"
 
     assert len(build_rival_specs(2)) == 2
-    specs4 = build_rival_specs(4)
-    assert len(specs4) == 4
-    assert [s.team_id for s in specs4] == [2, 3, 4, 5]
+    assert len(build_rival_specs(4)) == 4
+    assert len(build_rival_specs(6)) == 6
+    specs8 = build_rival_specs(8)
+    assert len(specs8) == 8
+    assert [s.team_id for s in specs8] == [2, 3, 4, 5, 6, 7, 8, 9]
 
-    # Ensure every waypoint of all 4 rival patrol boxes stays cleanly outside both HSS cylinders
+    # Every pair of rivals flies at a distinct vertical altitude layer (>=10m apart) to prevent mid-air collisions
+    alts = sorted(s.cruise_alt_m for s in specs8)
+    for i in range(1, len(alts)):
+        assert alts[i] - alts[i - 1] >= 10.0, f"Rivals too close vertically: {alts}"
+
+    # Ensure every waypoint of all 8 rival patrol boxes stays cleanly inside geofence and outside both HSS cylinders
     hss = [HssCircle(zone_id=1, cx=-160.0, cy=140.0, radius_m=60.0), HssCircle(zone_id=2, cx=220.0, cy=-160.0, radius_m=75.0)]
-    for spec in specs4:
+    for spec in specs8:
         for wx, wy in spec.patrol_waypoints_enu:
+            assert -520.0 <= wx <= 520.0 and -520.0 <= wy <= 520.0, f"Team {spec.team_id} waypoint {(wx, wy)} near fence"
             for z in hss:
                 dist = ((wx - z.cx) ** 2 + (wy - z.cy) ** 2) ** 0.5
                 assert dist > z.radius_m + 35.0, f"Team {spec.team_id} waypoint {(wx, wy)} too close to HSS {z}"
 
-    cfg = CompetitionConfig(mission_mode="competition", rival_count=4)
+    cfg = CompetitionConfig(mission_mode="competition", rival_count=8)
     assert cfg.demo_mode is False
     assert CompetitionConfig(mission_mode="demo").demo_mode is True
 

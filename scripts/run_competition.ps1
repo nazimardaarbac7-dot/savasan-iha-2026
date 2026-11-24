@@ -3,7 +3,7 @@ param(
     [string]$Detector = "auto",
     [ValidateSet("competition", "demo")]
     [string]$Mode = "demo",
-    [ValidateSet(2, 4)]
+    [ValidateSet(2, 4, 6, 8)]
     [int]$Rivals = 2,
     [switch]$NoRivals
 )

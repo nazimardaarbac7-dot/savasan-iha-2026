@@ -1,7 +1,7 @@
 param(
     [switch]$Headless,
     [switch]$Build,
-    [ValidateSet(2, 4)]
+    [ValidateSet(2, 4, 6, 8)]
     [int]$Rivals = 2
 )
 

@@ -108,6 +108,58 @@
       "home_lon": 41.841837,
       "home_alt": 610.0,
       "home_heading": 0.0
+    },
+    {
+      "takim_numarasi": 6,
+      "name": "Rival_Violet_5",
+      "kadi": "takim6",
+      "sifre": "sifre6",
+      "role": "rival",
+      "sitl_instance": 5,
+      "spawn_enu_xyz": [-18.0, 54.0, 0.22],
+      "home_lat": 37.978086,
+      "home_lon": 41.841494,
+      "home_alt": 610.0,
+      "home_heading": 0.0
+    },
+    {
+      "takim_numarasi": 7,
+      "name": "Rival_Rose_6",
+      "kadi": "takim7",
+      "sifre": "sifre7",
+      "role": "rival",
+      "sitl_instance": 6,
+      "spawn_enu_xyz": [18.0, 54.0, 0.22],
+      "home_lat": 37.978086,
+      "home_lon": 41.841906,
+      "home_alt": 610.0,
+      "home_heading": 0.0
+    },
+    {
+      "takim_numarasi": 8,
+      "name": "Rival_Yellow_7",
+      "kadi": "takim8",
+      "sifre": "sifre8",
+      "role": "rival",
+      "sitl_instance": 7,
+      "spawn_enu_xyz": [-24.0, 72.0, 0.22],
+      "home_lat": 37.978248,
+      "home_lon": 41.841426,
+      "home_alt": 610.0,
+      "home_heading": 0.0
+    },
+    {
+      "takim_numarasi": 9,
+      "name": "Rival_Scarlet_8",
+      "kadi": "takim9",
+      "sifre": "sifre9",
+      "role": "rival",
+      "sitl_instance": 8,
+      "spawn_enu_xyz": [24.0, 72.0, 0.22],
+      "home_lat": 37.978248,
+      "home_lon": 41.841974,
+      "home_alt": 610.0,
+      "home_heading": 0.0
     }
   ]
 }

@@ -49,6 +49,30 @@ PLANE_SPECS = [
         livery_rgba="0.96 0.36 0.08 1.0",
         description="Rival fixed-wing Zephyr 4 (coral-orange livery) with ArduPilotPlugin (port 9042).",
     ),
+    PlaneSpec(
+        model_name="rival_zephyr_5",
+        fdm_port_in=9052,
+        livery_rgba="0.62 0.14 0.94 1.0",
+        description="Rival fixed-wing Zephyr 5 (violet livery) with ArduPilotPlugin (port 9052).",
+    ),
+    PlaneSpec(
+        model_name="rival_zephyr_6",
+        fdm_port_in=9062,
+        livery_rgba="0.96 0.16 0.56 1.0",
+        description="Rival fixed-wing Zephyr 6 (rose-pink livery) with ArduPilotPlugin (port 9062).",
+    ),
+    PlaneSpec(
+        model_name="rival_zephyr_7",
+        fdm_port_in=9072,
+        livery_rgba="0.95 0.88 0.06 1.0",
+        description="Rival fixed-wing Zephyr 7 (bright-yellow livery) with ArduPilotPlugin (port 9072).",
+    ),
+    PlaneSpec(
+        model_name="rival_zephyr_8",
+        fdm_port_in=9082,
+        livery_rgba="0.90 0.08 0.18 1.0",
+        description="Rival fixed-wing Zephyr 8 (scarlet-ruby livery) with ArduPilotPlugin (port 9082).",
+    ),
 ]
 
 

@@ -465,17 +465,22 @@ class GazeboAirTargetDetector(BaseDetector):
         orange_mask = cv2.inRange(hsv, np.array([7, 100, 65], dtype=np.uint8), np.array([14, 255, 255], dtype=np.uint8))
         orange_mask = cv2.morphologyEx(orange_mask, cv2.MORPH_CLOSE, self._close_kernel)
 
-        # Vivid amber / gold Zephyr mask (rival_zephyr_2, Hue ~ 20)
-        amber_mask = cv2.inRange(hsv, np.array([15, 115, 80], dtype=np.uint8), np.array([26, 255, 255], dtype=np.uint8))
+        # Vivid amber / gold / yellow Zephyr mask (rival_zephyr_2 & rival_zephyr_7, Hue ~ 20..28)
+        amber_mask = cv2.inRange(hsv, np.array([15, 115, 80], dtype=np.uint8), np.array([32, 255, 255], dtype=np.uint8))
         amber_mask = cv2.morphologyEx(amber_mask, cv2.MORPH_CLOSE, self._close_kernel)
 
-        # Vivid magenta Zephyr mask (rival_zephyr_3, Hue ~ 157)
+        # Vivid violet Zephyr mask (rival_zephyr_5, Hue ~ 138)
+        violet_mask = cv2.inRange(hsv, np.array([128, 85, 60], dtype=np.uint8), np.array([139, 255, 255], dtype=np.uint8))
+        violet_mask = cv2.morphologyEx(violet_mask, cv2.MORPH_CLOSE, self._close_kernel)
+
+        # Vivid magenta / rose Zephyr mask (rival_zephyr_3 & rival_zephyr_6, Hue ~ 157..165)
         magenta_mask = cv2.inRange(hsv, np.array([140, 90, 60], dtype=np.uint8), np.array([167, 255, 255], dtype=np.uint8))
         magenta_mask = cv2.morphologyEx(magenta_mask, cv2.MORPH_CLOSE, self._close_kernel)
 
         dets = self._contours_to_detections(red_mask, sat, w, h, label="uav_crimson", base_conf=0.52)
         dets.extend(self._contours_to_detections(orange_mask, sat, w, h, label="uav_orange", base_conf=0.49))
         dets.extend(self._contours_to_detections(amber_mask, sat, w, h, label="uav_amber", base_conf=0.46))
+        dets.extend(self._contours_to_detections(violet_mask, sat, w, h, label="uav_violet", base_conf=0.48))
         dets.extend(self._contours_to_detections(magenta_mask, sat, w, h, label="uav_magenta", base_conf=0.48))
 
         if not dets and self.enable_sky_silhouette:

@@ -115,6 +115,8 @@ def test_gcs_index_state_and_websocket(tmp_path: Path) -> None:
     assert "col-resizer" in idx.text
     assert "cam-height-resizer" in idx.text
     assert "openCameraModal" in idx.text
+    assert "6 Rakip (7 İHA)" in idx.text
+    assert "8 Rakip (9 İHA)" in idx.text
     assert "/video_feed" in idx.text
     assert "/static/app.js" in idx.text
     js_res = client.get("/static/app.js")
@@ -131,7 +133,7 @@ def test_gcs_index_state_and_websocket(tmp_path: Path) -> None:
     assert len(state["hss_zones"]) == 2
     assert state["ownship"]["takim_numarasi"] == 1
     assert state["ownship"]["min_hss_clearance_m"] > 0
-    assert len(state["rivals"]) == 4
+    assert len(state["rivals"]) == 8
     r2 = next(r for r in state["rivals"] if int(r["takim_numarasi"]) == 2)
     assert r2["distance_to_ownship_m"] > 0
     assert state["mission"]["bt_branch"] == "VisualLockOnIBVS"
@@ -208,7 +210,7 @@ def test_gcs_control_center_system_and_video_endpoints(tmp_path: Path) -> None:
             }
 
         def start_sim(self, headless: bool, rival_count: int) -> dict:
-            if rival_count not in (2, 4):
+            if rival_count not in (2, 4, 6, 8):
                 raise ValueError("invalid rival count")
             self.sim_started = True
             return {"status": "started", "headless": headless, "rival_count": rival_count, "gpu_mode": "CPU"}
