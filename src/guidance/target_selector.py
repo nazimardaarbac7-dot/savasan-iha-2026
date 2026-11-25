@@ -128,7 +128,7 @@ def propagate_tracks(tracks: Sequence[RivalTrack], now: Optional[float] = None, 
 class TargetSelector:
     """Scores airborne rival UAVs for tail pursuit while enforcing TEKNOFEST lock-on rules."""
 
-    def __init__(self, hss_buffer_m: float = 40.0, hysteresis_bonus: float = 0.55) -> None:
+    def __init__(self, hss_buffer_m: float = 40.0, hysteresis_bonus: float = 0.22) -> None:
         self.hss_buffer_m = hss_buffer_m
         self.hysteresis_bonus = hysteresis_bonus
 

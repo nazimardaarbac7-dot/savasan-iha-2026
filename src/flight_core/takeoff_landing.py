@@ -170,9 +170,11 @@ def build_landing_mission(
     ]
     seq = 1
 
-    downwind_xy = (runway_center_x + 170.0, -340.0)
-    base_xy = (runway_center_x, -440.0)
-    skip_downwind = bool(start_enu is not None and start_enu[0] < 60.0 and start_enu[1] < -150.0)
+    downwind_xy = (runway_center_x + 170.0, -320.0)
+    base_xy = (runway_center_x, -360.0)
+    # When West of HSS #2 (x < 210, y < 200), route directly to HSS-clear base entry instead of
+    # swinging East around HSS #2 toward downwind!
+    skip_downwind = bool(start_enu is not None and start_enu[0] < 210.0 and start_enu[1] < 200.0)
     entry_xy = base_xy if skip_downwind else downwind_xy
 
     if start_enu is not None and hss_circles:
@@ -184,10 +186,13 @@ def build_landing_mission(
             polygon_xy=polygon_xy,
             turn_radius_m=55.0,
             safety_margin_m=30.0,
-            step_m=55.0,
+            step_m=95.0,
         )
+        last_added = start_enu
         for wx, wy in transit.waypoints_xy[1:-1]:
-            if math.hypot(wx - entry_xy[0], wy - entry_xy[1]) < 35.0:
+            if math.hypot(wx - entry_xy[0], wy - entry_xy[1]) < 55.0:
+                continue
+            if math.hypot(wx - last_added[0], wy - last_added[1]) < 55.0:
                 continue
             items.append(
                 _enu_wp(
@@ -197,9 +202,10 @@ def build_landing_mission(
                     wy,
                     approach_alt_m,
                     origin,
-                    param2=35.0,
+                    param2=40.0,
                 )
             )
+            last_added = (wx, wy)
             seq += 1
 
     if not skip_downwind:
@@ -222,7 +228,7 @@ def build_landing_mission(
             mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
             base_xy[0],
             base_xy[1],
-            38.0,
+            32.0,
             origin,
             param2=30.0,
         )
@@ -246,8 +252,8 @@ def build_landing_mission(
             seq,
             mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
             runway_center_x,
-            -260.0,
-            22.0,
+            -210.0,
+            18.0,
             origin,
             param2=20.0,
         )
@@ -259,7 +265,7 @@ def build_landing_mission(
             seq,
             mavutil.mavlink.MAV_CMD_NAV_LAND,
             runway_center_x,
-            90.0,
+            20.0,
             0.0,
             origin,
         )

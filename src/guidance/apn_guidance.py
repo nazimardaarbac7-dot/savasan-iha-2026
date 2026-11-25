@@ -417,15 +417,20 @@ class APNGuidance:
         roll_rad = _clamp(math.atan2(a_lat_total, 9.81), -max_bank_rad, max_bank_rad)
         pitch_rad = _clamp(math.atan2(aim_u - oz, max(25.0, math.hypot(r[0], r[1]))), -0.35, 0.35)
 
-        # Energy / anti-overshoot airspeed scheduling
-        if dist_3d > 45.0:
+        # Energy, corner-speed & anti-overshoot airspeed scheduling:
+        # Close fast at long range (>160m); inside 160m slow toward corner speed during
+        # high off-boresight turns so turn radius R = V^2/(g*tan(phi)) shrinks inside the rival!
+        if dist_3d > 160.0:
             target_aspd = self.pursuit_max_speed_mps
         elif dist_3d >= 20.0:
-            target_aspd = _clamp(
-                target.speed_mps + 0.35 * (dist_3d - 20.0),
+            base_close_spd = _clamp(
+                target.speed_mps + 0.14 * (dist_3d - 20.0),
                 self.pursuit_min_speed_mps,
                 self.pursuit_max_speed_mps,
             )
+            turn_excess = _clamp((abs(los_err_deg) - 25.0) / 55.0, 0.0, 1.0)
+            corner_spd = max(self.pursuit_min_speed_mps + 1.5, min(14.5, target.speed_mps + 2.5))
+            target_aspd = base_close_spd * (1.0 - 0.85 * turn_excess) + corner_spd * (0.85 * turn_excess)
         else:
             target_aspd = _clamp(target.speed_mps - 1.5, self.pursuit_min_speed_mps, 20.0)
 

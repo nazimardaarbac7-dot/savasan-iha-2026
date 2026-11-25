@@ -44,6 +44,7 @@ from src.vision.detector import BaseDetector, GazeboAirTargetDetector, HybridDet
 from src.vision.ibvs import IBVSController
 from src.vision.kamikaze import KamikazeMissionController, QrDetection, QrKamikazeReader
 from src.vision.lockon_engine import LockOnEngine, LockOnStatus
+from src.vision.projection_gate import TelemetryVisualFusionGate
 from src.vision.tracker import BoTSORTTracker, TrackedTarget
 from src.vision.video_recorder import EvaluationVideoRecorder
 
@@ -332,23 +333,40 @@ def select_non_blacklisted_visual_target(
     frame_height: int,
     last_locked_team_id: Optional[int] = None,
     preferred_track_id: Optional[int] = None,
+    own_state: Optional[PlaneState] = None,
+    fusion_gate: Optional[TelemetryVisualFusionGate] = None,
 ) -> Tuple[Optional[TrackedTarget], Optional[RivalTrack], Optional[int]]:
-    """Select the highest-priority visual track excluding the consecutively blacklisted team."""
+    """Select the highest-priority visual track verified by 3D->2D projection and excluding blacklisted team."""
     if not vis_tracks:
         return None, None, None
 
     eligible_tracks: List[TrackedTarget] = []
     assoc_map: Dict[int, Tuple[Optional[RivalTrack], int]] = {}
+    st_ref = own_state if own_state is not None else PlaneState(heading_deg=own_heading_deg)
 
     for vt in vis_tracks:
-        assoc = associate_visual_target_to_rival(
-            vis=vt,
-            frame_width=frame_width,
-            own_enu=own_enu,
-            own_heading_deg=own_heading_deg,
-            rivals=rivals,
-        )
-        lock_team = assoc.team_id if assoc is not None else _fallback_team_from_label(vt.label)
+        if fusion_gate is not None and rivals:
+            fmatch = fusion_gate.match_and_verify(
+                vis=vt,
+                rivals=rivals,
+                own_enu=own_enu,
+                own_state=st_ref,
+                frame_shape=(frame_height, frame_width),
+            )
+            if not fmatch.verified:
+                continue  # Reject false-positive detection (HSS cylinder, ground clutter, person, cloud)
+            assoc = fmatch.rival
+            lock_team = fmatch.team_id if fmatch.team_id is not None else _fallback_team_from_label(vt.label)
+        else:
+            assoc = associate_visual_target_to_rival(
+                vis=vt,
+                frame_width=frame_width,
+                own_enu=own_enu,
+                own_heading_deg=own_heading_deg,
+                rivals=rivals,
+            )
+            lock_team = assoc.team_id if assoc is not None else _fallback_team_from_label(vt.label)
+
         if last_locked_team_id is not None and lock_team == last_locked_team_id:
             continue
         eligible_tracks.append(vt)
@@ -420,11 +438,20 @@ class NoseCameraSubscriber:
         node = RunnerCamNode()
         try:
             while not self._stop_evt.is_set() and rclpy.ok():
-                rclpy.spin_once(node, timeout_sec=0.05)
+                try:
+                    rclpy.spin_once(node, timeout_sec=0.05)
+                except Exception:
+                    break
         finally:
-            node.destroy_node()
+            try:
+                node.destroy_node()
+            except Exception:
+                pass
             if rclpy.ok():
-                rclpy.shutdown()
+                try:
+                    rclpy.shutdown()
+                except Exception:
+                    pass
 
     def get_latest(self) -> Tuple[int, Optional[np.ndarray]]:
         with self._lock:
@@ -511,17 +538,23 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
     tracker = BoTSORTTracker(min_hits=2)
     ibvs = IBVSController(base_speed_mps=11.0, max_speed_mps=20.5, min_speed_mps=10.2)
     lock_engine = LockOnEngine(required_duration_s=4.15, max_gap_s=0.200, min_size_ratio=0.05)
+    fusion_gate = TelemetryVisualFusionGate(
+        hfov_rad=0.88,
+        max_acquire_angle_deg=16.0,
+        max_hold_angle_deg=19.0,
+        max_mismatch_s=0.75,
+    )
     qr_reader = QrKamikazeReader()
     kamikaze_ctrl = KamikazeMissionController(
         qr_enu_xy=qr_enu_xy,
         origin=origin,
-        ip_enu_xy=(180.0, 240.0),
-        pre_ip_enu_xy=(180.0, 410.0),
+        ip_enu_xy=(qr_enu_xy[0], qr_enu_xy[1] + 120.0),
+        pre_ip_enu_xy=(qr_enu_xy[0], qr_enu_xy[1] + 265.0),
         exit_enu_xy=(-40.0, -240.0),
         min_dive_start_alt_m=106.0,
         approach_alt_m=114.0,
-        dive_target_alt_m=4.0,
-        pullup_alt_m=17.5,
+        dive_target_alt_m=0.0,
+        pullup_alt_m=18.0,
     )
     pf_tracker = MultiTargetParticleTracker(origin=origin, num_particles=400)
 
@@ -605,8 +638,10 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         if abs(eff_speed - last_cmd_aspd) >= 0.7:
             own.set_airspeed(eff_speed)
             last_cmd_aspd = eff_speed
-        trim = max(44.0, min(82.0, 44.0 + (eff_speed - 10.2) * (82.0 - 44.0) / (20.5 - 10.2)))
-        if alt_deficit_m > 3.0:
+        trim = max(44.0, min(88.0, 44.0 + (eff_speed - 10.2) * (82.0 - 44.0) / (20.5 - 10.2)))
+        if alt_deficit_m > 8.0:
+            trim = max(trim, 88.0)
+        elif alt_deficit_m > 3.0:
             trim = max(trim, 82.0)
         if abs(trim - last_cmd_trim) >= 4.0:
             safe_set_param("TRIM_THROTTLE", round(trim, 1), confirm=False)
@@ -692,7 +727,23 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 frame_height=frame_bgr.shape[0],
                 last_locked_team_id=lock_engine.last_locked_team_id,
                 preferred_track_id=pref_id,
+                own_state=st,
+                fusion_gate=fusion_gate,
             )
+            if chosen_vis is not None and lock_team is not None:
+                # Continuous multi-second 3D projection audit during active lock-on
+                lock_consistent, _ = fusion_gate.audit_active_lock(
+                    locked_team_id=lock_team,
+                    vis=chosen_vis,
+                    rivals=prop_tracks,
+                    own_enu=own_enu,
+                    own_state=st,
+                    frame_shape=frame_bgr.shape[:2],
+                    now_mono=loop_t0,
+                )
+                if not lock_consistent:
+                    chosen_vis = None
+                    lock_team = None
             if chosen_vis is not None and lock_team is not None:
                 tgt_spd = assoc_rival.speed_mps if assoc_rival else 11.5
                 bb.visual_lock_command = ibvs.compute_command(
@@ -748,6 +799,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                             print(f"[mission_runner] Lock-On rejected by server (team={evt.target_team_id}): {ack_resp}", flush=True)
             else:
                 ibvs.reset()
+                fusion_gate.reset_hold()
                 lock_st = lock_engine.update(
                     target=None,
                     frame_shape=frame_bgr.shape[:2],
@@ -756,6 +808,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 )
         else:
             ibvs.reset()
+            fusion_gate.reset_hold()
 
         if (
             enable_lockon
@@ -857,7 +910,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 _, frame_bgr = cam.get_latest()
                 qr_det: Optional[QrDetection] = None
                 dist_qr = math.hypot(qr_enu_xy[0] - own_enu[0], qr_enu_xy[1] - own_enu[1])
-                if frame_bgr is not None and kamikaze_ctrl.phase in ("DIVE", "PULL_UP") and dist_qr <= 75.0 and this_run_ack is None:
+                if frame_bgr is not None and kamikaze_ctrl.phase in ("DIVE", "PULL_UP") and dist_qr <= 95.0 and this_run_ack is None:
                     qr_det = qr_reader.detect_and_decode(frame_bgr)
 
                 phase_now, cmd_k, res_k = kamikaze_ctrl.step(
@@ -878,17 +931,17 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                     if phase_now == "DIVE" and not dive_params_applied:
                         own.goto_guided(cmd_k.carrot_lat, cmd_k.carrot_lon, cmd_k.carrot_alt_agl)
                         last_guided_tx = loop_t0
-                        safe_set_param("TECS_SINK_MAX", 15.0)
-                        safe_set_param("PTCH_LIM_MIN_DEG", -39.0)
-                        safe_set_param("TRIM_THROTTLE", 38.0)
-                        last_cmd_trim = 38.0
+                        safe_set_param("TECS_SINK_MAX", 22.0, confirm=False)
+                        safe_set_param("PTCH_LIM_MIN_DEG", -54.0, confirm=False)
+                        safe_set_param("TRIM_THROTTLE", 22.0, confirm=False)
+                        last_cmd_trim = 22.0
                         dive_params_applied = True
                     elif phase_now == "PULL_UP" and dive_params_applied:
                         own.goto_guided(cmd_k.carrot_lat, cmd_k.carrot_lon, cmd_k.carrot_alt_agl)
                         last_guided_tx = loop_t0
-                        safe_set_param("PTCH_LIM_MIN_DEG", -5.0)
-                        safe_set_param("TECS_SINK_MAX", 10.0)
-                        safe_set_param("TRIM_THROTTLE", 95.0)
+                        safe_set_param("PTCH_LIM_MIN_DEG", -5.0, confirm=False)
+                        safe_set_param("TECS_SINK_MAX", 10.0, confirm=False)
+                        safe_set_param("TRIM_THROTTLE", 95.0, confirm=False)
                         own.set_airspeed(22.0)
                         last_cmd_trim = 95.0
                         last_cmd_aspd = 22.0
@@ -1002,16 +1055,16 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         latest_lock_telemetry = (0, 0, 0, 0, 0)
         ibvs.reset()
         print("[mission_runner] Autonomous 3-Leg Runway Landing...", flush=True)
-        safe_set_param("TRIM_THROTTLE", 62.0)
-        safe_set_param("AIRSPEED_CRUISE", 15.0)
-        own.set_airspeed(14.0)
+        safe_set_param("TRIM_THROTTLE", 88.0)
+        safe_set_param("AIRSPEED_CRUISE", 20.0)
+        own.set_airspeed(20.0)
 
         st_pre = own.get_state()
         e_pre, n_pre, _ = wgs84_to_enu(st_pre.lat, st_pre.lon, st_pre.alt_agl, origin)
         landing_mission = build_landing_mission(
             origin,
             runway_center_x=0.0,
-            approach_alt_m=55.0,
+            approach_alt_m=50.0,
             start_enu=(e_pre, n_pre),
             start_heading_deg=st_pre.heading_deg,
             hss_circles=hss_circles,
@@ -1023,7 +1076,8 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
             raise RuntimeError("Failed to enter AUTO mode for autonomous landing")
 
         final_leg_seq = max(1, len(landing_mission) - 2)
-        deadline = time.monotonic() + 180.0
+        approach_slowdown_applied = False
+        deadline = time.monotonic() + 240.0
         low_speed_since: Optional[float] = None
         last_log = time.monotonic()
 
@@ -1032,6 +1086,12 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
             st = own.get_state()
             own_enu = _state_to_enu_agl(st, origin)
             min_hss_clearance = min(min_hss_clearance, _min_hss_clearance((own_enu[0], own_enu[1]), hss_circles))
+
+            if not approach_slowdown_applied and st.mission_seq >= final_leg_seq:
+                safe_set_param("TRIM_THROTTLE", 66.0, confirm=False)
+                safe_set_param("AIRSPEED_CRUISE", 14.5, confirm=False)
+                own.set_airspeed(14.5)
+                approach_slowdown_applied = True
 
             poll_telemetry_if_due(st, loop_t0)
 
@@ -1051,7 +1111,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
             if st.alt_agl <= 3.0 and st.groundspeed <= 6.0 and st.mission_seq >= final_leg_seq:
                 if low_speed_since is None:
                     low_speed_since = loop_t0
-                elif loop_t0 - low_speed_since >= 1.8:
+                elif loop_t0 - low_speed_since >= 2.8:
                     if st.armed:
                         own.disarm(force=True)
                     landed = own.get_state()
@@ -1085,6 +1145,8 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         cam.start()
         cam.wait_for_frame(timeout_s=15.0)
 
+        publish_gcs_state("LAUNCHING_RIVALS", "RivalFleetLaunch", None, None, force=True)
+
         # STAGE 0: Rival Fleet Launch + Failsafe + Autonomous Runway Takeoff
         if cfg.launch_rivals:
             from sim.scripts.rival_autopilot import RivalFleetController
@@ -1105,6 +1167,7 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
         own.set_param("TECS_HDEM_TCONST", 1.0)
         own.set_param("TECS_SPDWEIGHT", 0.0)
         own.set_param("TECS_SINK_MAX", 10.0)
+        own.set_param("NAVL1_PERIOD", 12.0)
         own.set_param("AIRSPEED_CRUISE", 18.0)
         own.set_param("TRIM_THROTTLE", 80.0)
 
@@ -1293,7 +1356,8 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                     if loop_t0 - last_log >= 10.0:
                         print(
                             f"[mission_runner][COMP] mode={active_mission} branch={branch} tgt={sel_tid} "
-                            f"locks={lockon_count} alt={own_enu[2]:.1f}m",
+                            f"locks={lockon_count} fp_rej={fusion_gate.rejected_false_positives} "
+                            f"alt={own_enu[2]:.1f}m",
                             flush=True,
                         )
                         last_log = loop_t0
@@ -1331,6 +1395,8 @@ def run_competition(cfg: CompetitionConfig) -> Dict[str, Any]:
                 "ack": lock_ack,
                 "locked_team_id": locked_team_id,
                 "lockon_count": lockon_count,
+                "rejected_false_positives": fusion_gate.rejected_false_positives,
+                "aborted_drift_locks": fusion_gate.aborted_drift_locks,
                 "proof_jpg": str(lock_jpg),
             },
             "stage2_blacklist_switch": {

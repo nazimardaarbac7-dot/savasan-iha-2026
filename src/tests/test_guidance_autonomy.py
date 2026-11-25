@@ -125,6 +125,11 @@ def test_apn_guidance_stern_conversion_and_speed_management() -> None:
     cmd_close = apn.compute_pursuit(own_state, own_enu, close_target, [], safety, now_s=2.0)
     assert cmd_close.desired_airspeed_mps <= close_target.speed_mps
 
+    # Mid-range high off-boresight target (~80m, 90 deg abeam) -> reduces toward corner speed for tight turn radius
+    abeam_target = _make_track(2, 80.0, 0.0, 85.0, heading_deg=180.0, speed_mps=13.0)
+    cmd_abeam = apn.compute_pursuit(own_state, own_enu, abeam_target, [], safety, now_s=3.0)
+    assert cmd_abeam.desired_airspeed_mps < apn.pursuit_max_speed_mps - 4.0
+
     # At 20 Hz (0.05s step), APN target-acceleration estimator must remain non-zero for turning targets
     apn20 = APNGuidance()
     nonzero_cnt = 0

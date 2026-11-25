@@ -209,9 +209,9 @@ def test_kamikaze_qr_reader_angled_perspective_and_state_machine() -> None:
     ph, _, res = ctrl.step(st_climb, (180.0, 290.0, 85.0), [], safety, None, srv_fn)
     assert ph == "CLIMB_TO_IP" and res is None
 
-    # Step 2: at IP at 112m AGL >= 106m aligned South -> transitions into DIVE immediately
+    # Step 2: at steep dive gate (~124m range, 112m AGL >= 106m) aligned South -> transitions into DIVE immediately
     st_ip = PlaneState(heading_deg=180.0, airspeed=20.0, alt_agl=112.0)
-    ph, cmd_dive, res = ctrl.step(st_ip, (180.0, 255.0, 112.0), [], safety, None, srv_fn)
+    ph, cmd_dive, res = ctrl.step(st_ip, (180.0, 244.0, 112.0), [], safety, None, srv_fn)
     assert ph == "DIVE" and cmd_dive.desired_alt_agl <= 20.0 and res is None
 
     # Step 3: during dive at 42m AGL, decode QR inside A_V -> immediate result & PULL_UP
@@ -228,6 +228,31 @@ def test_kamikaze_qr_reader_angled_perspective_and_state_machine() -> None:
     ph, _, res_done = ctrl.step(st_up, (210.0, 95.0, 62.0), [], safety, None, srv_fn)
     assert ph == "COMPLETED"
     assert res_done is None
+
+    # Step 5: Anti-circling recovery — arriving at pre-IP too low (<100m) must NOT lock _reached_pre_ip,
+    # and overshooting south of IP without diving must reset _reached_pre_ip back to pre_ip!
+    ctrl2 = KamikazeMissionController(qr_enu_xy=(180.0, 120.0), origin=ARENA_ORIGIN)
+    ctrl2.step(PlaneState(heading_deg=180.0, alt_agl=86.0), (180.0, 400.0, 86.0), [], safety, None, srv_fn)
+    assert ctrl2._reached_pre_ip is False
+    ctrl2.step(PlaneState(heading_deg=180.0, alt_agl=108.0), (180.0, 400.0, 108.0), [], safety, None, srv_fn)
+    assert ctrl2._reached_pre_ip is True
+    # Overshoot south to y=195 without diving (wrong heading 90 deg) -> resets to pre_ip instead of orbiting IP
+    ph_ov, _, _ = ctrl2.step(PlaneState(heading_deg=90.0, alt_agl=108.0), (180.0, 195.0, 108.0), [], safety, None, srv_fn)
+    assert ph_ov == "CLIMB_TO_IP" and ctrl2._reached_pre_ip is False
+
+    # Step 6: Steep >=48 deg dive gate must NOT start too early at shallow 168m range (which clips 45 deg walls),
+    # direct-entry must stay continuously aimed at QR through 155m (no dead-zone yank to pre_ip),
+    # and refuse direct dive when an HSS blocks the exit ray.
+    ctrl3 = KamikazeMissionController(qr_enu_xy=(180.0, 120.0), origin=ARENA_ORIGIN)
+    ph_shallow, _, _ = ctrl3.step(PlaneState(heading_deg=180.0, alt_agl=113.0), (180.0, 288.0, 113.0), [], safety, None, srv_fn)
+    assert ph_shallow == "CLIMB_TO_IP"
+    # Approaching from SW (aligned within ~10 deg) at 155m -> must stay aimed straight at QR (direct_qr), NOT pre_ip!
+    ph_mid, cmd_mid, _ = ctrl3.step(PlaneState(heading_deg=45.0, alt_agl=113.0), (70.0, 10.0, 113.0), [], safety, None, srv_fn)
+    assert ph_mid == "CLIMB_TO_IP" and "direct_qr" in cmd_mid.reason
+    from src.flight_core.dubins_avoidance import HssCircle
+    blocking_exit_hss = [HssCircle(zone_id=99, cx=180.0, cy=20.0, radius_m=55.0)]
+    ph_blk, _, _ = ctrl3.step(PlaneState(heading_deg=180.0, alt_agl=113.0), (180.0, 240.0, 113.0), blocking_exit_hss, safety, None, srv_fn)
+    assert ph_blk == "CLIMB_TO_IP"
 
 
 def test_video_recorder_mp4_compliance(tmp_path: Path) -> None:
@@ -300,3 +325,50 @@ def test_magenta_detection_and_hardware_accelerator_probe(tmp_path: Path) -> Non
     # Missing model falls back cleanly to gazebo_pixel regardless of OS/GPU
     hd = HybridDetector(model_path=tmp_path / "missing_model.onnx")
     assert hd.backend_name == "gazebo_pixel"
+
+
+def test_3d_to_2d_projection_gate_verifies_real_and_rejects_false_positives() -> None:
+    import math
+    from src.guidance.target_selector import RivalTrack
+    from src.vision.projection_gate import TelemetryVisualFusionGate, project_rival_to_camera
+
+    gate = TelemetryVisualFusionGate(hfov_rad=0.88, max_acquire_angle_deg=16.0, max_hold_angle_deg=19.0, max_mismatch_s=0.75)
+    own_enu = (0.0, 0.0, 90.0)
+    own_level = PlaneState(heading_deg=0.0, pitch_rad=0.0, roll_rad=0.0, alt_agl=90.0)
+
+    # Rival #3 straight ahead 120m North, 10m East, 10m higher
+    r3 = RivalTrack(3, 37.978, 41.842, 100.0, 10.0, 120.0, 0.0, 14.0, 0.0, 14.0, 0.0, 0.0, 10.0)
+    proj = project_rival_to_camera(r3, own_enu, own_level, (480, 640), hfov_rad=0.88)
+    assert proj is not None
+    assert proj.u_px > 320.0 and proj.v_px < 240.0  # right of center, above horizon
+
+    # 1. Visual box right on projected rival -> VERIFIED as Team #3
+    good_vis = TrackedTarget(1, proj.u_px - 18, proj.v_px - 10, proj.u_px + 18, proj.v_px + 10, 0.9, 5, 5, 0, 0.0, 0.0, "uav")
+    m_ok = gate.match_and_verify(good_vis, [r3], own_enu, own_level, (480, 640))
+    assert m_ok.verified is True and m_ok.team_id == 3 and m_ok.angular_error_deg < 2.0
+
+    # 2. False positive box (e.g. person/cloud/HSS cylinder) on far left bottom with no rival there -> REJECTED!
+    fp_vis = TrackedTarget(2, 40.0, 380.0, 90.0, 430.0, 0.85, 5, 5, 0, 0.0, 0.0, "uav_crimson")
+    m_fp = gate.match_and_verify(fp_vis, [r3], own_enu, own_level, (480, 640))
+    assert m_fp.verified is False and gate.rejected_false_positives >= 1
+
+    # 3. Foreground scale mismatch (giant 220px red HSS cylinder along same azimuth as 200m distant rival) -> REJECTED!
+    far_r3 = RivalTrack(3, 37.979, 41.842, 90.0, 0.0, 220.0, 0.0, 14.0, 0.0, 14.0, 0.0, 0.0, 10.0)
+    giant_hss = TrackedTarget(3, 210.0, 160.0, 430.0, 320.0, 0.9, 5, 5, 0, 0.0, 0.0, "uav_crimson")
+    m_scale = gate.match_and_verify(giant_hss, [far_r3], own_enu, own_level, (480, 640))
+    assert m_scale.verified is False and "scale_mismatch" in m_scale.reason
+
+    # 4. Sustained lock audit: rival later moves far off-ray -> holds briefly (<0.75s) then ABORTS lock!
+    ok0, _ = gate.audit_active_lock(3, good_vis, [r3], own_enu, own_level, (480, 640), now_mono=10.0)
+    assert ok0 is True
+    r3_drifted = RivalTrack(3, 37.978, 41.843, 90.0, 95.0, 100.0, 90.0, 14.0, 14.0, 0.0, 0.0, 0.0, 11.0)
+    ok1, _ = gate.audit_active_lock(3, good_vis, [r3_drifted], own_enu, own_level, (480, 640), now_mono=10.2)
+    assert ok1 is True  # grace period < 0.75s
+    ok2, err2 = gate.audit_active_lock(3, good_vis, [r3_drifted], own_enu, own_level, (480, 640), now_mono=11.0)
+    assert ok2 is False and err2 > 19.0 and gate.aborted_drift_locks >= 1
+
+    # 5. Roll compensation check: 30 deg right-wing-down roll shifts overhead rival to the LEFT of center
+    own_rolled = PlaneState(heading_deg=0.0, pitch_rad=0.0, roll_rad=math.radians(30.0), alt_agl=90.0)
+    overhead = RivalTrack(4, 37.978, 41.8417, 115.0, 0.0, 100.0, 0.0, 14.0, 0.0, 14.0, 0.0, 0.0, 10.0)
+    proj_roll = project_rival_to_camera(overhead, own_enu, own_rolled, (480, 640), hfov_rad=0.88)
+    assert proj_roll is not None and proj_roll.u_px < 310.0 and proj_roll.v_px < 240.0

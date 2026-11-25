@@ -165,6 +165,34 @@ class QrKamikazeReader:
             if txt:
                 return _quad_to_detection(txt, quad, w, h)
 
+        # 3. Tight white-pad ROI upscale + unsharp mask fallback (excludes light-gray surround walls)
+        strict_white = cv2.inRange(hsv, np.array([0, 0, 180], dtype=np.uint8), np.array([180, 42, 255], dtype=np.uint8))
+        close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+        strict_closed = cv2.morphologyEx(strict_white, cv2.MORPH_CLOSE, close_k)
+        s_cnts, _ = cv2.findContours(strict_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        s_cnts = sorted(s_cnts, key=cv2.contourArea, reverse=True)[:2]
+        for cnt in s_cnts:
+            area = cv2.contourArea(cnt)
+            if area < 180.0 or area > 0.35 * w * h:
+                continue
+            bx, by, bw, bh = cv2.boundingRect(cnt)
+            pad = max(6, int(0.18 * max(bw, bh)))
+            x1, y1 = max(0, bx - pad), max(0, by - pad)
+            x2, y2 = min(w, bx + bw + pad), min(h, by + bh + pad)
+            crop = frame_bgr[y1:y2, x1:x2]
+            if crop.size == 0:
+                continue
+            nw = max(200, crop.shape[1] * 3)
+            nh = max(200, int(crop.shape[0] * 3.8))
+            up = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_CUBIC)
+            up_pad = cv2.copyMakeBorder(up, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            blur = cv2.GaussianBlur(up_pad, (0, 0), 1.4)
+            sharp = cv2.addWeighted(up_pad, 1.75, blur, -0.75, 0)
+            txt = self._decode_variant_patches(sharp)
+            if txt:
+                quad = np.array([[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]], dtype=np.float32)
+                return _quad_to_detection(txt, quad, w, h)
+
         return None
 
 
@@ -176,12 +204,12 @@ class KamikazeMissionController:
         qr_enu_xy: Tuple[float, float],
         origin: Origin,
         ip_enu_xy: Tuple[float, float] = (180.0, 240.0),
-        pre_ip_enu_xy: Tuple[float, float] = (180.0, 410.0),
+        pre_ip_enu_xy: Tuple[float, float] = (180.0, 385.0),
         exit_enu_xy: Tuple[float, float] = (-40.0, -240.0),
         min_dive_start_alt_m: float = 106.0,
         approach_alt_m: float = 114.0,
-        dive_target_alt_m: float = 4.0,
-        pullup_alt_m: float = 17.5,
+        dive_target_alt_m: float = 0.0,
+        pullup_alt_m: float = 18.0,
     ) -> None:
         self.qr_enu_xy = qr_enu_xy
         self.origin = origin
@@ -249,6 +277,34 @@ class KamikazeMissionController:
             reason=reason,
         )
 
+    def _direct_corridor_safe(
+        self,
+        own_enu: Tuple[float, float, float],
+        hss_circles: Sequence[HssCircle],
+        safety_filter: HssAndFenceSafetyFilter,
+    ) -> bool:
+        """Check whether flying directly from own_enu through qr_enu_xy + 190m pull-up exit clears HSS & fence."""
+        ox, oy, _ = own_enu
+        qx, qy = self.qr_enu_xy
+        dx, dy = qx - ox, qy - oy
+        dist = math.hypot(dx, dy)
+        if dist < 1e-3:
+            return False
+        ux, uy = dx / dist, dy / dist
+        # Check exit point 190m beyond QR along approach ray
+        ex = qx + 190.0 * ux
+        ey = qy + 190.0 * uy
+        if not safety_filter.is_horizontally_inside_safe_fence(ex, ey, margin_m=85.0):
+            return False
+        # Verify neither inbound segment (own -> QR) nor pull-up exit (QR -> exit) hits any HSS buffer
+        from src.common.geo import segment_intersects_circle_2d
+
+        for h in hss_circles:
+            r_buf = h.radius_m + max(25.0, safety_filter.hss_margin_m * 0.75)
+            if segment_intersects_circle_2d(ox, oy, ex, ey, h.cx, h.cy, r_buf):
+                return False
+        return True
+
     def step(
         self,
         own_state: PlaneState,
@@ -265,15 +321,46 @@ class KamikazeMissionController:
 
         if self.phase == "CLIMB_TO_IP":
             dist_pre = math.hypot(self.pre_ip_enu_xy[0] - ox, self.pre_ip_enu_xy[1] - oy)
-            if dist_pre <= 70.0:
-                self._reached_pre_ip = True
-            dist_ip = math.hypot(self.ip_enu_xy[0] - ox, self.ip_enu_xy[1] - oy)
             dist_qr = math.hypot(self.qr_enu_xy[0] - ox, self.qr_enu_xy[1] - oy)
             hdg_qr = wrap_heading_deg(math.degrees(math.atan2(self.qr_enu_xy[0] - ox, self.qr_enu_xy[1] - oy)))
             hdg_err_qr = abs((own_state.heading_deg - hdg_qr + 180.0) % 360.0 - 180.0)
-            dive_gate_dist = (oz - 12.5) * 1.56 + 13.5
+            # Steep >=48 deg dive gate so aircraft LOS (~52 deg at 20m AGL) clears the 3m 45-deg blocker walls (>44.2 deg)
+            dive_gate_dist = (oz - 12.0) * 1.12 + 14.0
 
-            if 85.0 <= dist_qr <= dive_gate_dist and oz >= self.min_dive_start_alt_m and hdg_err_qr <= 30.0:
+            # Enter inbound alignment ONLY once near pre-IP with sufficient climb altitude,
+            # and reset back to pre-IP if the aircraft overshoots/passes IP without diving (prevents endless circling!).
+            if not self._reached_pre_ip:
+                if dist_pre <= 80.0 and oz >= (self.min_dive_start_alt_m - 6.0):
+                    self._reached_pre_ip = True
+            else:
+                overshot_south = (oy < self.qr_enu_xy[1] + 85.0) or (dist_qr < 92.0)
+                too_low_near_qr = (dist_qr < 185.0) and (oz < self.min_dive_start_alt_m - 10.0)
+                if overshot_south or too_low_near_qr:
+                    self._reached_pre_ip = False
+
+            corridor_ok = (
+                (not self._reached_pre_ip)
+                and oz >= (self.min_dive_start_alt_m - 2.0)
+                and self._direct_corridor_safe(own_enu, hss_circles, safety_filter)
+            )
+            # Stay aimed straight at QR continuously from far range all the way into the dive gate (no dead-zone yank to pre_ip!)
+            direct_safe = corridor_ok and dist_pre > 95.0 and (
+                dist_qr >= (dive_gate_dist + 40.0)
+                or (dist_qr >= 82.0 and hdg_err_qr <= 42.0)
+            )
+            aligned_direct = (
+                corridor_ok
+                and 78.0 <= dist_qr <= dive_gate_dist
+                and oz >= self.min_dive_start_alt_m
+                and hdg_err_qr <= 22.0
+            )
+
+            if (
+                78.0 <= dist_qr <= dive_gate_dist
+                and oz >= self.min_dive_start_alt_m
+                and hdg_err_qr <= 22.0
+                and (self._reached_pre_ip or aligned_direct)
+            ):
                 self.phase = "DIVE"
                 self.dive_start_time = server_time_fn()
                 self.dive_start_alt_agl = oz
@@ -281,19 +368,22 @@ class KamikazeMissionController:
                 self.decoded_text = None
                 self.in_av_confirmed = False
                 self.min_alt_during_dive = oz
-                self._prev_qr_dist = math.hypot(self.qr_enu_xy[0] - ox, self.qr_enu_xy[1] - oy)
+                self._prev_qr_dist = dist_qr
                 self.passes_attempted += 1
             else:
-                nav_xy = self.ip_enu_xy if self._reached_pre_ip else self.pre_ip_enu_xy
-                nav_dist = dist_ip if self._reached_pre_ip else dist_pre
+                # Aim straight at qr_enu_xy when on inbound leg (either after pre-IP or on a clear direct corridor
+                # at dive altitude) instead of wasting a 100s north detour past the symmetric 4-wall QR pit.
+                aim_qr = self._reached_pre_ip or direct_safe
+                nav_xy = self.qr_enu_xy if aim_qr else self.pre_ip_enu_xy
+                nav_dist = dist_qr if aim_qr else dist_pre
                 hdg_nav = wrap_heading_deg(math.degrees(math.atan2(nav_xy[0] - ox, nav_xy[1] - oy)))
-                stage = "ip" if self._reached_pre_ip else "pre_ip"
+                stage = "inbound_qr" if self._reached_pre_ip else ("direct_qr" if direct_safe else "pre_ip")
                 cmd = safety_filter.apply(
                     own_enu=own_enu,
                     own_heading_deg=own_state.heading_deg,
                     desired_heading_deg=hdg_nav,
                     desired_alt_agl=self.approach_alt_m,
-                    desired_airspeed_mps=19.5,
+                    desired_airspeed_mps=21.5 if not self._reached_pre_ip else 19.5,
                     hss_circles=hss_circles,
                     reason=f"kamikaze_climb_{stage}(d={nav_dist:.0f}m,alt={oz:.0f}m)",
                 )
@@ -327,9 +417,9 @@ class KamikazeMissionController:
                     own_enu=own_enu,
                     target_xy=self.qr_enu_xy,
                     target_alt_agl=self.dive_target_alt_m,
-                    airspeed_mps=18.5,
-                    pitch_rad=math.radians(-36.0),
-                    throttle=0.46,
+                    airspeed_mps=17.5,
+                    pitch_rad=math.radians(-46.0),
+                    throttle=0.30,
                     reason=f"kamikaze_dive(d={dist_qr:.0f}m,alt={oz:.0f}m)",
                 )
                 return self.phase, cmd, None
