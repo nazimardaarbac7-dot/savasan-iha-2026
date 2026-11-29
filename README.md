@@ -65,7 +65,22 @@ flowchart TB
 
 ## Tek Tıkla Başlatma & Web YKİ Kontrol Merkezi
 
-1. **Windows:** Depo kökündeki **[Baslat_Savasan_IHA.bat](Baslat_Savasan_IHA.bat)** dosyasına **çift tıklayın**. Docker imajlarını kontrol eder ve tarayıcıda otomatik olarak `http://127.0.0.1:8080` Web YKİ ekranını açar.
+### Ön Gereksinimler (Tek Seferlik)
+- **Windows:**
+  1. [Docker Desktop](https://www.docker.com/products/docker-desktop/) kurup açın *(3B Gazebo GUI için Settings → Resources → WSL Integration altından Ubuntu'yu etkinleştirin)*.
+  2. **`uv`** (Python 3.12 ve Web YKİ paketlerini otomatik yöneten hafif araç) kurmak için PowerShell'de tek satır çalıştırın:
+     ```powershell
+     powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+     ```
+- **Linux / NVIDIA Jetson:**
+  1. Docker Engine + Docker Compose eklentisi kurulu olsun.
+  2. `uv` kurulumu:
+     ```bash
+     curl -LsSf https://astral.sh/uv/install.sh | sh
+     ```
+
+### Başlatma
+1. **Windows:** Depo kökündeki **[Baslat_Savasan_IHA.bat](Baslat_Savasan_IHA.bat)** dosyasına **çift tıklayın**. İlk çalıştırmada Docker imajlarını otomatik kurar (~10–15 dk, sadece 1 kez) ve tarayıcıda `http://127.0.0.1:8080` Web YKİ ekranını açar.
 2. **Linux / NVIDIA Jetson:**
    ```bash
    ./start.sh
